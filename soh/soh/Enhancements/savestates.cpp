@@ -324,6 +324,17 @@ typedef struct SaveStateInfo {
     s16 sMessageHasSetSfx_copy;
     u16 sOcarinaSongBitFlags_copy;
 
+    GameState* gGameStatePtr;
+    PlayState* gPlayStatePtr;
+    MtxF* sMatrixStackPtr;
+    MtxF* sCurrentMatrixPtr;
+    EffectSsInfo sEffectSsInfoCopy;
+    void* sKaleidoAreaPtrCopy;
+    KaleidoMgrOverlay* gKaleidoMgrCurOvlCopy;
+    u8 gBossMarkStateCopy;
+    ArenaNode* sZeldaArenaHead;
+    void* sZeldaArenaStart;
+
 } SaveStateInfo;
 
 class SaveState {
@@ -350,6 +361,9 @@ class SaveState {
 
     void SaveMiscCodeData(void);
     void LoadMiscCodeData(void);
+
+    void SaveHeapRoots(void);
+    void LoadHeapRoots(void);
 
     SaveStateInfo* GetSaveStateInfo(void);
 };
@@ -419,6 +433,7 @@ void SaveState::LoadSeqScriptState(void) {
 void SaveState::BackupCameraData(void) {
     info->sInitRegs_copy = sInitRegs;
     info->gDbgCamEnabled_copy = gDbgCamEnabled;
+    info->sDbgModeIdx_copy = sDbgModeIdx;
     info->sNextUID_copy = sNextUID;
     info->sCameraInterfaceFlags_copy = sCameraInterfaceFlags;
     info->sCameraInterfaceAlpha_copy = sCameraInterfaceAlpha;
@@ -558,6 +573,7 @@ void SaveState::SaveOverlayStaticData(void) {
     info->D_80880F30_copy = D_80880F30;
     info->D_80881014_copy = D_80881014;
     info->D_8088BFC0_copy = D_8088BFC0;
+    info->D_8089C1A0_copy = D_8089C1A0;
     info->sBgMoriHineriNextCamIdx_copy = sBgMoriHineriNextCamIdx;
     info->sBgPoEventBlocksAtRest_copy = sBgPoEventBlocksAtRest;
     info->sBgPoEventPuzzleState_copy = sBgPoEventPuzzleState;
@@ -631,6 +647,7 @@ void SaveState::LoadOverlayStaticData(void) {
     D_80880F30 = info->D_80880F30_copy;
     D_80881014 = info->D_80881014_copy;
     D_8088BFC0 = info->D_8088BFC0_copy;
+    D_8089C1A0 = info->D_8089C1A0_copy;
     sBgMoriHineriNextCamIdx = info->sBgMoriHineriNextCamIdx_copy;
     sBgPoEventBlocksAtRest = info->sBgPoEventBlocksAtRest_copy;
     sBgPoEventPuzzleState = info->sBgPoEventPuzzleState_copy;
@@ -791,10 +808,10 @@ void SaveState::LoadMiscCodeData(void) {
     sOcarinaSongCnt = info->sOcarinaSongCnt_copy;
     sOcarinaAvailSongs = info->sOcarinaAvailSongs_copy;
     sStaffPlayingPos = info->sStaffPlayingPos_copy;
-    memcpy(info->sLearnSongPos_copy, info->sLearnSongPos_copy, sizeof(sLearnSongPos));
-    memcpy(info->D_8016BA50_copy, info->D_8016BA50_copy, sizeof(D_8016BA50));
-    memcpy(info->D_8016BA70_copy, info->D_8016BA70_copy, sizeof(D_8016BA70));
-    memcpy(info->sLearnSongExpectedNote_copy, info->sLearnSongExpectedNote_copy, sizeof(sLearnSongExpectedNote));
+    memcpy(sLearnSongPos, info->sLearnSongPos_copy, sizeof(sLearnSongPos));
+    memcpy(D_8016BA50, info->D_8016BA50_copy, sizeof(D_8016BA50));
+    memcpy(D_8016BA70, info->D_8016BA70_copy, sizeof(D_8016BA70));
+    memcpy(sLearnSongExpectedNote, info->sLearnSongExpectedNote_copy, sizeof(sLearnSongExpectedNote));
     memcpy(&D_8016BAA0, &info->D_8016BAA0_copy, sizeof(D_8016BAA0));
     sAudioHasMalonBgm = info->sAudioHasMalonBgm_copy;
     sAudioMalonBgmDist = info->sAudioMalonBgmDist_copy;
@@ -811,6 +828,34 @@ void SaveState::LoadMiscCodeData(void) {
     sHasSunsSong = info->sHasSunsSong_copy;
     sMessageHasSetSfx = info->sMessageHasSetSfx_copy;
     sOcarinaSongBitFlags = info->sOcarinaSongBitFlags_copy;
+}
+
+void SaveState::SaveHeapRoots(void) {
+    info->gGameStatePtr = gGameState;
+    info->gPlayStatePtr = gPlayState;
+    info->sMatrixStackPtr = sMatrixStack;
+    info->sCurrentMatrixPtr = sCurrentMatrix;
+    info->sEffectSsInfoCopy = sEffectSsInfo;
+    info->sKaleidoAreaPtrCopy = sKaleidoAreaPtr;
+    info->gKaleidoMgrCurOvlCopy = gKaleidoMgrCurOvl;
+    info->gBossMarkStateCopy = gBossMarkState;
+    info->sZeldaArenaHead = sZeldaArena.head;
+    info->sZeldaArenaStart = sZeldaArena.start;
+    info->rngSeed = Rand_GetSeed();
+}
+
+void SaveState::LoadHeapRoots(void) {
+    gGameState = info->gGameStatePtr;
+    gPlayState = info->gPlayStatePtr;
+    sMatrixStack = info->sMatrixStackPtr;
+    sCurrentMatrix = info->sCurrentMatrixPtr;
+    sEffectSsInfo = info->sEffectSsInfoCopy;
+    sKaleidoAreaPtr = info->sKaleidoAreaPtrCopy;
+    gKaleidoMgrCurOvl = info->gKaleidoMgrCurOvlCopy;
+    gBossMarkState = info->gBossMarkStateCopy;
+    sZeldaArena.head = info->sZeldaArenaHead;
+    sZeldaArena.start = info->sZeldaArenaStart;
+    Rand_Seed(info->rngSeed);
 }
 
 extern "C" void ProcessSaveStateRequests(void) {
@@ -919,13 +964,14 @@ void SaveState::Save(void) {
     SaveOnePointDemoData();
     SaveOverlayStaticData();
     SaveMiscCodeData();
+    SaveHeapRoots();
 }
 
 void SaveState::Load(void) {
     std::unique_lock<std::mutex> Lock(audio.mutex);
     memcpy(gSystemHeap, &info->sysHeapCopy, SYSTEM_HEAP_SIZE);
     memcpy(gAudioHeap, &info->audioHeapCopy, AUDIO_HEAP_SIZE);
-
+    LoadHeapRoots();
     memcpy(&gAudioContext, &info->audioContextCopy, sizeof(AudioContext));
     memcpy(gActiveSeqs, &info->gActiveSeqsCopy, sizeof(info->gActiveSeqsCopy));
     LoadSeqScriptState();

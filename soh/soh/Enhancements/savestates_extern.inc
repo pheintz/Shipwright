@@ -4,6 +4,21 @@ extern "C" LightsBuffer sLightsBuffer;
 extern "C" s16 sWarpTimerTarget;
 extern "C" MapMarkData** sLoadedMarkDataTable;
 
+// SOH [SaveStates] Heap-root globals.
+// These BSS pointers/allocator state index into the per-scene PlayState allocation, which is
+// freed and re-malloc'd on every scene transition (see graph.c RunFrame). The heap blobs are
+// restored to a fixed base address, so capturing these roots keeps every pointer internally
+// consistent after a load — even one taken in a different scene.
+extern "C" GameState* gGameState;
+extern "C" EffectSsInfo sEffectSsInfo;
+extern "C" void* sKaleidoAreaPtr;
+extern "C" KaleidoMgrOverlay* gKaleidoMgrCurOvl;
+extern "C" u8 gBossMarkState;
+extern "C" Arena sZeldaArena;
+
+// Defined in code_800FD970.c — exposes the otherwise file-static RNG state so it can be snapshot.
+extern "C" u32 Rand_GetSeed(void);
+
 //Camera static data
 extern "C" int32_t sInitRegs;
 extern "C" int32_t gDbgCamEnabled;
