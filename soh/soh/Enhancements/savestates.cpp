@@ -334,6 +334,8 @@ typedef struct SaveStateInfo {
     u8 gBossMarkStateCopy;
     ArenaNode* sZeldaArenaHead;
     void* sZeldaArenaStart;
+    u8 transiActorCount;
+    s16 transiActorIds[256];
 
 } SaveStateInfo;
 
@@ -842,6 +844,13 @@ void SaveState::SaveHeapRoots(void) {
     info->sZeldaArenaHead = sZeldaArena.head;
     info->sZeldaArenaStart = sZeldaArena.start;
     info->rngSeed = Rand_GetSeed();
+    info->transiActorCount = 0;
+    if (gPlayState != nullptr && gPlayState->transiActorCtx.list != nullptr) {
+        info->transiActorCount = gPlayState->transiActorCtx.numActors;
+        for (u32 i = 0; i < info->transiActorCount; i++) {
+            info->transiActorIds[i] = gPlayState->transiActorCtx.list[i].id;
+        }
+    }
 }
 
 void SaveState::LoadHeapRoots(void) {
@@ -856,6 +865,13 @@ void SaveState::LoadHeapRoots(void) {
     sZeldaArena.head = info->sZeldaArenaHead;
     sZeldaArena.start = info->sZeldaArenaStart;
     Rand_Seed(info->rngSeed);
+
+    if (gPlayState != nullptr && gPlayState->transiActorCtx.list != nullptr &&
+        gPlayState->transiActorCtx.numActors == info->transiActorCount) {
+        for (u32 i = 0; i < info->transiActorCount; i++) {
+            gPlayState->transiActorCtx.list[i].id = info->transiActorIds[i];
+        }
+    }
 }
 
 extern "C" void ProcessSaveStateRequests(void) {
