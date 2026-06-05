@@ -1,5 +1,6 @@
 #include "SohMenu.h"
 #include "SohGui.hpp"
+#include "soh/Enhancements/SaveAnywhere.h"
 
 extern "C" {
 extern PlayState* gPlayState;
@@ -228,6 +229,91 @@ void SohMenu::AddMenuDevTools() {
         .WindowName("GfxDebugger##SoH")
         .HideInSearch(true)
         .Options(WindowButtonOptions().Tooltip("Enables the separate Gfx Debugger Window."));
+
+    // Save Anywhere (persistable, save-file-safe savewarp states)
+    path.sidebarName = "Save Anywhere";
+    AddSidebarEntry("Dev Tools", path.sidebarName, 1);
+    AddWidget(path, "Save Anywhere", WIDGET_CUSTOM)
+        .CustomFunction([](WidgetInfo& info) {
+            static char nameBuf[64] = "";
+            static std::string selectedFile;
+            static std::vector<SohSaveAnywhere::SlotInfo> slots;
+            static bool needsRefresh = true;
+
+            if (needsRefresh) {
+                slots = SohSaveAnywhere::List();
+                needsRefresh = false;
+            }
+
+            const bool inGame = (gPlayState != nullptr);
+
+            ImGui::TextWrapped("Persistable save points that reload the scene and warp you to a stored spot. "
+                               "Loading one enters Practice Mode and never writes your real save file.");
+            ImGui::Separator();
+
+            if (SohSaveAnywhere::IsPracticeMode()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.7f, 0.2f, 1.0f));
+                ImGui::TextWrapped("PRACTICE MODE ACTIVE - real saving is disabled. Load a real file to resume saving.");
+                ImGui::PopStyleColor();
+                ImGui::Separator();
+            }
+
+            // Save the current spot
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::InputText("##SaveAnywhereName", nameBuf, sizeof(nameBuf));
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!inGame || nameBuf[0] == '\0');
+            if (ImGui::Button("Save Current Spot")) {
+                if (SohSaveAnywhere::Save(nameBuf)) {
+                    nameBuf[0] = '\0';
+                    needsRefresh = true;
+                }
+            }
+            ImGui::EndDisabled();
+            if (!inGame) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(enter the game to save)");
+            }
+
+            ImGui::Separator();
+            ImGui::Text("Saved spots (%d):", (int)slots.size());
+            ImGui::SameLine();
+            if (ImGui::Button("Refresh")) {
+                needsRefresh = true;
+            }
+
+            ImGui::BeginChild("##SaveAnywhereList", ImVec2(0.0f, 220.0f), true);
+            if (slots.empty()) {
+                ImGui::TextDisabled("(no saved spots yet)");
+            }
+            for (const auto& slot : slots) {
+                std::string label = slot.name + "   [scene " + std::to_string(slot.sceneNum) + "]";
+                if (ImGui::Selectable(label.c_str(), selectedFile == slot.fileName)) {
+                    selectedFile = slot.fileName;
+                }
+                // Double-click a row to load it immediately (only while in-game).
+                if (inGame && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    selectedFile = slot.fileName;
+                    SohSaveAnywhere::Load(slot.fileName);
+                }
+            }
+            ImGui::EndChild();
+
+            ImGui::BeginDisabled(selectedFile.empty() || !inGame);
+            if (ImGui::Button("Load Selected")) {
+                SohSaveAnywhere::Load(selectedFile);
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(selectedFile.empty());
+            if (ImGui::Button("Delete Selected")) {
+                SohSaveAnywhere::Delete(selectedFile);
+                selectedFile.clear();
+                needsRefresh = true;
+            }
+            ImGui::EndDisabled();
+        })
+        .HideInSearch(true);
 }
 
 } // namespace SohGui

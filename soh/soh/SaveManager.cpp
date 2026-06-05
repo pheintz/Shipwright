@@ -1,6 +1,7 @@
 #include "SaveManager.h"
 #include "OTRGlobals.h"
 #include "Enhancements/game-interactor/GameInteractor.h"
+#include "Enhancements/SaveAnywhere.h"
 #include "Enhancements/randomizer/SeedContext.h"
 #include "Enhancements/randomizer/entrance.h"
 #include "Enhancements/randomizer/dungeon.h"
@@ -1210,6 +1211,10 @@ void SaveManager::SaveFileThreaded(int fileNum, SaveContext* saveContext, int se
 // SaveSection creates a copy of gSaveContext to prevent mid-save data modification, and passes its reference to
 // SaveFileThreaded This should never be called with threaded == false except during file creation
 void SaveManager::SaveSection(int fileNum, int sectionID, bool threaded) {
+    // SOH [SaveAnywhere] Never write the real save file while a practice (save-anywhere) state is loaded.
+    if (SohSaveAnywhere::IsPracticeMode()) {
+        return;
+    }
     // Don't save in Boss rush.
     if (fileNum == 0xFF || fileNum == 0xFE) {
         return;

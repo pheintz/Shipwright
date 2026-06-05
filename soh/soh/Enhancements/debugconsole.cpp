@@ -1,6 +1,7 @@
 #include "debugconsole.h"
 #include <ship/utils/Utils.h>
 #include "savestates.h"
+#include "SaveAnywhere.h"
 #include "soh/ActorDB.h"
 
 #include <vector>
@@ -1509,6 +1510,56 @@ static bool AvailableChecksRecalculateHandler(std::shared_ptr<Ship::Console> Con
     return 0;
 }
 
+static std::string SaveAnywhere_JoinArgs(const std::vector<std::string>& args, size_t start) {
+    std::string out;
+    for (size_t i = start; i < args.size(); i++) {
+        if (i > start) {
+            out += " ";
+        }
+        out += args[i];
+    }
+    return out;
+}
+
+static bool SaveAnywhereSaveHandler(std::shared_ptr<Ship::Console> Console, const std::vector<std::string>& args,
+                                    std::string* output) {
+    if (args.size() < 2) {
+        ERROR_MESSAGE("[SOH] Usage: save_anywhere <name>");
+        return 1;
+    }
+    std::string name = SaveAnywhere_JoinArgs(args, 1);
+    if (SohSaveAnywhere::Save(name)) {
+        INFO_MESSAGE("[SOH] Saved-anywhere '%s'", name.c_str());
+        return 0;
+    }
+    ERROR_MESSAGE("[SOH] Save-anywhere failed (must be in gameplay)");
+    return 1;
+}
+
+static bool SaveAnywhereLoadHandler(std::shared_ptr<Ship::Console> Console, const std::vector<std::string>& args,
+                                    std::string* output) {
+    if (args.size() < 2) {
+        ERROR_MESSAGE("[SOH] Usage: load_anywhere <filename>");
+        return 1;
+    }
+    if (SohSaveAnywhere::Load(args[1])) {
+        INFO_MESSAGE("[SOH] Loaded-anywhere '%s' - practice mode ON (real saving disabled)", args[1].c_str());
+        return 0;
+    }
+    ERROR_MESSAGE("[SOH] Load-anywhere failed");
+    return 1;
+}
+
+static bool SaveAnywhereListHandler(std::shared_ptr<Ship::Console> Console, const std::vector<std::string>& args,
+                                    std::string* output) {
+    auto slots = SohSaveAnywhere::List();
+    INFO_MESSAGE("[SOH] %d save-anywhere file(s):", (int)slots.size());
+    for (auto& slot : slots) {
+        INFO_MESSAGE("  [%s]  '%s'  scene=%d", slot.fileName.c_str(), slot.name.c_str(), slot.sceneNum);
+    }
+    return 0;
+}
+
 void DebugConsole_Init(void) {
     // Console
     CMD_REGISTER("file_select", { FileSelectHandler, "Returns to the file select." });
@@ -1523,6 +1574,22 @@ void DebugConsole_Init(void) {
                                {
                                    { "Slot number", Ship::ArgumentType::NUMBER },
                                } });
+
+    // Persistable "Save Anywhere" (disk-backed savewarp; never writes your real save file)
+    CMD_REGISTER("save_anywhere", { SaveAnywhereSaveHandler,
+                                    "Store the current spot to disk.",
+                                    {
+                                        { "name", Ship::ArgumentType::TEXT },
+                                    } });
+    CMD_REGISTER("load_anywhere", { SaveAnywhereLoadHandler,
+                                    "Load a stored spot (warps you there; disables real saving).",
+                                    {
+                                        { "filename", Ship::ArgumentType::TEXT },
+                                    } });
+    CMD_REGISTER("list_anywhere", { SaveAnywhereListHandler, "List stored save-anywhere spots." });
+    // Returning to a real save file re-enables real saving.
+    GameInteractor::Instance->RegisterGameHook<GameInteractor::OnLoadGame>(
+        [](int32_t fileNum) { SohSaveAnywhere::ClearPracticeMode(); });
 
     // Map & Location
     CMD_REGISTER("void", { VoidHandler, "Voids out of the current map." });
