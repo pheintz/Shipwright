@@ -536,7 +536,9 @@ void Play_Init(GameState* thisx) {
     gTrnsnUnkState = 0;
     play->transitionMode = TRANS_MODE_OFF;
     FrameAdvance_Init(&play->frameAdvCtx);
-    Rand_Seed((u32)osGetTime());
+    // SOH [SaveAnywhere/Macro] use a deterministic seed while a macro is recording/playing, else time-based
+    extern unsigned int SaveAnywhereMacro_GetInitSeed(void);
+    Rand_Seed(SaveAnywhereMacro_GetInitSeed());
     Matrix_Init(&play->state);
     play->state.main = Play_Main;
     play->state.destroy = Play_Destroy;
