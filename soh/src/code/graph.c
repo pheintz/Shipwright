@@ -272,6 +272,8 @@ void Graph_TaskSet00(GraphicsContext* gfxCtx) {
     Sched_SendEntryMsg(&gSchedContext);
 }
 
+extern void SaveAnywhereMacro_ProcessFrame(void); // SOH [SaveAnywhere/Macro]
+
 void Graph_Update(GraphicsContext* gfxCtx, GameState* gameState) {
     u32 problem;
 
@@ -294,6 +296,7 @@ void Graph_Update(GraphicsContext* gfxCtx, GameState* gameState) {
     CLOSE_DISPS(gfxCtx);
 
     GameState_ReqPadData(gameState);
+    SaveAnywhereMacro_ProcessFrame(); // SOH [SaveAnywhere/Macro] record / override inputs
     GameState_Update(gameState);
 
     OPEN_DISPS(gfxCtx);
