@@ -273,6 +273,8 @@ void Graph_TaskSet00(GraphicsContext* gfxCtx) {
 }
 
 extern void SaveAnywhereMacro_ProcessFrame(void); // SOH [SaveAnywhere/Macro]
+extern int SaveAnywhereMacro_FrameStepShouldRun(void); // SOH [SaveAnywhere/Macro]
+extern void SaveAnywhereMacro_PostFrame(void); // SOH [SaveAnywhere/Macro]
 
 void Graph_Update(GraphicsContext* gfxCtx, GameState* gameState) {
     u32 problem;
@@ -280,6 +282,15 @@ void Graph_Update(GraphicsContext* gfxCtx, GameState* gameState) {
     // Skip game frame updates while gfx debugger is active, and execute with the last frame's DL buffer
     if (GfxDebuggerIsDebugging()) {
         Graph_ProcessGfxCommands(runFrameContext.gfxCtx.workBuffer);
+        return;
+    }
+
+    // SOH [SaveAnywhere/Macro] frame stepper: when paused, skip the whole game tick. We deliberately do NOT
+    // render here -- RunFrame already calls Graph_ProcessGfxCommands once on the (unchanged) workBuffer right
+    // after this returns. Rendering here too would process it twice per frame, kicking the audio thread twice
+    // (2x synthesis -> crackle). One render holds the last frame still (interpolation is disabled while paused)
+    // with correct single-rate audio.
+    if (!SaveAnywhereMacro_FrameStepShouldRun()) {
         return;
     }
 
@@ -502,6 +513,7 @@ static void RunFrame() {
             // printf("Frame simulated in %ims\n", diff);
             runFrameContext.state = 1;
             ProcessSaveStateRequests();
+            SaveAnywhereMacro_PostFrame(); // SOH [SaveAnywhere/Macro] frame-reverse ring capture / back-step
             return;
         nextFrame:;
         }

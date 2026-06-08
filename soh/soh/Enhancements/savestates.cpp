@@ -919,6 +919,55 @@ void SaveStateMgr::ProcessSaveStateRequests(void) {
     }
 }
 
+void SaveStateMgr::QuietSave(unsigned int slot) {
+    if (gPlayState == nullptr) {
+        return;
+    }
+    if (!this->states.contains(slot)) {
+        this->states[slot] = std::make_shared<SaveState>(OTRGlobals::Instance->gSaveStateMgr, slot);
+    }
+    this->states[slot]->Save();
+}
+
+void SaveStateMgr::QuietLoad(unsigned int slot) {
+    if (gPlayState == nullptr) {
+        return;
+    }
+    if (this->states.contains(slot)) {
+        this->states[slot]->Load();
+    }
+}
+
+bool SaveStateMgr::HasState(unsigned int slot) {
+    return this->states.contains(slot);
+}
+
+void SaveStateMgr::EraseState(unsigned int slot) {
+    this->states.erase(slot);
+}
+
+namespace SaveStates {
+void QuietSave(unsigned int slot) {
+    if (OTRGlobals::Instance != nullptr && OTRGlobals::Instance->gSaveStateMgr != nullptr) {
+        OTRGlobals::Instance->gSaveStateMgr->QuietSave(slot);
+    }
+}
+void QuietLoad(unsigned int slot) {
+    if (OTRGlobals::Instance != nullptr && OTRGlobals::Instance->gSaveStateMgr != nullptr) {
+        OTRGlobals::Instance->gSaveStateMgr->QuietLoad(slot);
+    }
+}
+bool Has(unsigned int slot) {
+    return OTRGlobals::Instance != nullptr && OTRGlobals::Instance->gSaveStateMgr != nullptr &&
+           OTRGlobals::Instance->gSaveStateMgr->HasState(slot);
+}
+void Erase(unsigned int slot) {
+    if (OTRGlobals::Instance != nullptr && OTRGlobals::Instance->gSaveStateMgr != nullptr) {
+        OTRGlobals::Instance->gSaveStateMgr->EraseState(slot);
+    }
+}
+} // namespace SaveStates
+
 SaveStateReturn SaveStateMgr::AddRequest(const SaveStateRequest request) {
     if (gPlayState == nullptr) {
         SPDLOG_ERROR("[SOH] Can not save or load a state outside of \"GamePlay\"");

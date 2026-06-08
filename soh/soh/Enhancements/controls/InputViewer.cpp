@@ -12,6 +12,7 @@
 
 #include "soh/SohGui/UIWidgets.hpp"
 #include "soh/SohGui/SohGui.hpp"
+#include "soh/Enhancements/SaveAnywhereMacro.h"
 
 using namespace UIWidgets;
 
@@ -182,6 +183,17 @@ void InputViewer::DrawElement() {
 
         OSContPad* pads =
             std::dynamic_pointer_cast<LUS::ControlDeck>(Ship::Context::GetInstance()->GetControlDeck())->GetPads();
+
+        // If a Save Anywhere macro is playing, mirror the input it injects instead of the physical controller.
+        OSContPad macroPad{};
+        uint32_t macroBtn;
+        int8_t macroSx, macroSy;
+        if (pads != nullptr && SohSaveAnywhere::Macro_GetCurrentInput(macroBtn, macroSx, macroSy)) {
+            macroPad.button = macroBtn;
+            macroPad.stick_x = macroSx;
+            macroPad.stick_y = macroSy;
+            pads = &macroPad;
+        }
 
         ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar |
                                        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoBackground |

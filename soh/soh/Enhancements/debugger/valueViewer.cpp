@@ -36,6 +36,7 @@ std::vector<ValueTableElement> valueTable = {
     { "Link Y",             "Player->actor.world.pos.y",            "Y:",      TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.world.pos.y; }, WHITE },
     { "Link Z",             "Player->actor.world.pos.z",            "Z:",      TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.world.pos.z; }, WHITE },
     { "Link Yaw",           "Player->actor.world.rot.y",            "ROT:",    TYPE_S16,   true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.world.rot.y; }, WHITE },
+    { "Link Model Rotation","Player->actor.shape.rot.y",            "MROT:",   TYPE_S16,   true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.shape.rot.y; }, WHITE },
     { "Link Velocity",      "Player->linearVelocity",               "V:",      TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->linearVelocity; },    WHITE },
     { "Link X Velocity",    "Player->actor.velocity.x",             "XV:",     TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.velocity.x; },  WHITE },
     { "Link Y Velocity",    "Player->actor.velocity.y",             "YV:",     TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.velocity.y; },  WHITE },
@@ -156,6 +157,37 @@ static RegisterShipInitFunc initFunc(RegisterValueViewerHooks, { CVAR_NAME });
 void ValueViewerWindow::DrawElement() {
     ImGui::BeginDisabled(CVarGetInteger(CVAR_SETTING("DisableChanges"), 0));
     UIWidgets::CVarCheckbox("Enable Printing", CVAR_NAME, UIWidgets::CheckboxOptions().Color(THEME_COLOR));
+
+    // One-click toggle: print Link's position (X/Y/Z) and model rotation in a column on screen.
+    static bool showPositional = false;
+    UIWidgets::PushStyleCheckbox(THEME_COLOR);
+    if (ImGui::Checkbox("Show positional values", &showPositional)) {
+        // top -> down on screen: all at column x=3, rows starting at y=7
+        const char* posNames[] = { "Link X", "Link Y", "Link Z", "Link Model Rotation" };
+        uint32_t py = 7;
+        for (const char* nm : posNames) {
+            for (auto& el : valueTable) {
+                if (std::string(el.name) == nm) {
+                    el.isActive = showPositional;
+                    el.isPrinted = showPositional;
+                    if (showPositional) {
+                        el.x = 3;
+                        el.y = py;
+                    }
+                    break;
+                }
+            }
+            py++;
+        }
+        if (showPositional) {
+            CVarSetInteger(CVAR_NAME, 1); // make sure on-screen printing is on so they actually appear
+            CVarSave();
+        }
+    }
+    UIWidgets::PopStyleCheckbox();
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Activates Link X/Y/Z and model rotation, printed at column 3 (rows 7+).");
+    }
 
     ImGui::BeginGroup();
     static int selectedElement = -1;

@@ -26,6 +26,7 @@
 #include "Enhancements/controls/SohInputEditorWindow.h"
 #include "Enhancements/audio/AudioCollection.h"
 #include "Enhancements/debugconsole.h"
+#include "Enhancements/SaveAnywhereMacro.h"
 #include "Enhancements/randomizer/randomizer.h"
 #include "Enhancements/randomizer/randomizer_entrance_tracker.h"
 #include "Enhancements/randomizer/randomizer_check_tracker.h"
@@ -1620,6 +1621,24 @@ extern "C" void Graph_StartFrame() {
             }
             break;
         }
+        case KbScancode::LUS_KB_F2: {
+            // Macro frame stepper: toggle pause (freeze the game)
+            SohSaveAnywhere::Macro_StepTogglePause();
+            Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(
+                3.0f, true,
+                SohSaveAnywhere::Macro_StepIsPaused() ? "Frame step: PAUSED (F3 = advance)" : "Frame step: resumed");
+            break;
+        }
+        case KbScancode::LUS_KB_F3: {
+            // Macro frame stepper: advance one frame
+            SohSaveAnywhere::Macro_StepForward(1);
+            break;
+        }
+        case KbScancode::LUS_KB_F4: {
+            // Macro frame stepper: step back one frame (instant within the rewind ring)
+            SohSaveAnywhere::Macro_StepBack(1);
+            break;
+        }
         case KbScancode::LUS_KB_F5: {
             if (CVarGetInteger(CVAR_CHEAT("SaveStatesEnabled"), 0) == 0) {
                 Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(
@@ -1767,10 +1786,18 @@ extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
         wnd->SetTargetFps(fps);
     }
 
-    // When the gfx debugger is active, only run with the final mtx
+    // When the gfx debugger is active, render only the final matrix (no interpolation).
     if (GfxDebuggerIsDebugging()) {
         mtx_replacements.clear();
         mtx_replacements.emplace_back();
+    } else if (SohSaveAnywhere::Macro_StepIsPaused()) {
+        // Macro frame-stepper paused: drop interpolation so the frozen/stepped frame is still (no limb/camera
+        // jitter), but KEEP the sub-frame count. Each sub-frame is rendered (vsync-throttled), which is what
+        // paces the loop to the game's frame rate and balances the audio synthesis rate -- collapsing to a
+        // single sub-frame (like the gfx debugger) makes the loop spin fast and the audio crackle.
+        for (auto& m : mtx_replacements) {
+            m.clear();
+        }
     }
 
     RunCommands(commands, mtx_replacements);

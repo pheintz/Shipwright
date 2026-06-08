@@ -376,52 +376,134 @@ void SohMenu::AddMenuDevTools() {
             static int addBtnIdx = 0;
             static int stickFrame = 0;
             static bool dirty = false;
-            static int dragClip = -1;
-            static int dragMode = 0; // 1 = move, 2 = resize right edge
+            static bool condensed = false;      // condensed view: hide button rows that have no clips
+            static bool followPlayback = true;  // auto-scroll the timeline to follow the playback playhead
+            static int dragMode = 0; // 1 = move (group), 2 = resize right edge (primary only)
             static float dragMouseStartX = 0.0f;
-            static uint32_t dragStart0 = 0, dragEnd0 = 0;
+            static bool scrubbing = false; // dragging the ruler to set the current frame
+            // multi-selection + group-drag snapshot. selectedClip (above) is the "primary" of selectedClips.
+            static std::vector<int> selectedClips;
+            static std::vector<int> dragIdx;             // clips being group-moved (dragMode == 1)
+            static std::vector<uint32_t> dragS0, dragE0; // their original start/end frames
+            static int dragPrimary = -1;                 // clip whose right edge is resized (dragMode == 2)
+            // rubber-band box selection
+            static bool boxSelecting = false;
+            static bool boxIsDrag = false;          // became a real drag (vs a click)
+            static ImVec2 boxAnchor = ImVec2(0, 0); // screen-space anchor of the box
+            static std::vector<int> boxBaseSel;     // selection captured before an additive (Ctrl) box
+            // movechain children, shown as "Chain" lanes inside the main timeline (same frame axis as buttons)
+            static int selectedChild = -1;
+            static int dragChild = -1;
+            static float dragChildMouseX = 0.0f;
+            static uint32_t dragChildOffset0 = 0;
 
             // --- Macro picker ---
             std::string comboLabel = editSlot.empty() ? "(select a macro)" : editSlot;
             ImGui::SetNextItemWidth(280.0f);
             if (ImGui::BeginCombo("Macro", comboLabel.c_str())) {
-                for (auto& s : SohSaveAnywhere::List()) {
-                    if (!SohSaveAnywhere::Macro_SlotHasMacro(s.fileName)) {
-                        continue;
-                    }
-                    if (ImGui::Selectable((s.name + "  [" + s.fileName + "]").c_str(), s.fileName == editSlot)) {
-                        editSlot = s.fileName;
+                for (auto& it : SohSaveAnywhere::Macro_ListAll()) {
+                    if (ImGui::Selectable((it.display + "##" + it.ref).c_str(), it.ref == editSlot)) {
+                        editSlot = it.ref;
                         loaded = SohSaveAnywhere::Macro_LoadForEdit(editSlot, view);
                         selectedClip = -1;
+                        selectedClips.clear();
+                        selectedChild = -1;
                         dirty = false;
                     }
                 }
                 ImGui::EndCombo();
             }
 
+            // New standalone library macro (recorded from the current position, independent of any save state)
+            {
+                static char newMacroName[64] = "";
+                SohSaveAnywhere::MacroState mst = SohSaveAnywhere::Macro_GetState();
+                if (mst == SohSaveAnywhere::MacroState::Recording) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "RECORDING - close the menu and play.");
+                    ImGui::SameLine();
+                    if (ImGui::Button("Stop & Save")) {
+                        SohSaveAnywhere::Macro_StopRecording();
+                    }
+                } else if (mst == SohSaveAnywhere::MacroState::Playing) {
+                    ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f), "PLAYING...");
+                    ImGui::SameLine();
+                    if (ImGui::Button("Stop##macroplay")) {
+                        SohSaveAnywhere::Macro_Stop();
+                    }
+                } else {
+                    ImGui::SetNextItemWidth(160.0f);
+                    ImGui::InputText("##newmacro", newMacroName, sizeof(newMacroName));
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(gPlayState == nullptr || newMacroName[0] == '\0');
+                    if (ImGui::Button("New Library Macro (record here)")) {
+                        SohSaveAnywhere::Macro_StartRecordingStandalone(newMacroName);
+                        newMacroName[0] = '\0';
+                    }
+                    ImGui::EndDisabled();
+                    if (gPlayState == nullptr) {
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("(enter the game to record)");
+                    }
+                }
+            }
+
             if (!loaded || editSlot.empty()) {
-                ImGui::TextDisabled("Record a macro (Save Anywhere tab), then pick it here to edit its buttons.");
+                ImGui::TextDisabled("Pick a macro above to edit, or record a new library macro.");
                 return;
             }
 
             // --- Toolbar ---
             if (ImGui::Button("Save")) {
-                SohSaveAnywhere::Macro_SaveEdit(editSlot, view.clips, view.stickX, view.stickY);
+                SohSaveAnywhere::Macro_SaveEdit(editSlot, view.clips, view.stickX, view.stickY, view.children);
                 dirty = false;
             }
             ImGui::SameLine();
             if (ImGui::Button("Revert")) {
                 SohSaveAnywhere::Macro_LoadForEdit(editSlot, view);
                 selectedClip = -1;
+                selectedClips.clear();
+                selectedChild = -1;
                 dirty = false;
             }
             ImGui::SameLine();
-            if (dirty) {
+            ImGui::BeginDisabled(gPlayState == nullptr);
+            if (ImGui::Button("Play")) {
+                SohSaveAnywhere::Macro_Play(editSlot);
+            }
+            ImGui::SameLine();
+            // Frame stepper: pause/resume the game and advance one frame at a time (also bound to F2 / F3).
+            const bool stepPaused = SohSaveAnywhere::Macro_StepIsPaused();
+            if (ImGui::Button(stepPaused ? "Resume (F2)" : "Pause (F2)")) {
+                SohSaveAnywhere::Macro_StepTogglePause();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("< Step (F4)")) {
+                SohSaveAnywhere::Macro_StepBack(1);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Step > (F3)")) {
+                SohSaveAnywhere::Macro_StepForward(1);
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (stepPaused) {
+                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "PAUSED");
+            } else if (dirty) {
                 ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "(unsaved)");
             }
             ImGui::SameLine();
             ImGui::SetNextItemWidth(140.0f);
             ImGui::SliderFloat("Zoom", &pxPerFrame, 2.0f, 30.0f, "%.0f px/frame");
+            ImGui::SameLine();
+            ImGui::Checkbox("Condensed", &condensed);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Hide button rows that have no clips");
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Follow playback", &followPlayback);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("While a macro plays, scroll the timeline to keep the playhead in view");
+            }
 
             ImGui::SetNextItemWidth(110.0f);
             if (ImGui::BeginCombo("##addbtn", kButtons[addBtnIdx].name)) {
@@ -437,37 +519,82 @@ void SohMenu::AddMenuDevTools() {
                 uint32_t e = view.lengthFrames < 5 ? view.lengthFrames : 5;
                 view.clips.push_back({ kButtons[addBtnIdx].bit, 0, e > 0 ? e : 1 });
                 selectedClip = (int)view.clips.size() - 1;
+                selectedClips = { selectedClip };
                 dirty = true;
             }
             ImGui::SameLine();
-            ImGui::BeginDisabled(selectedClip < 0);
-            if (ImGui::Button("Delete Clip")) {
-                if (selectedClip >= 0 && selectedClip < (int)view.clips.size()) {
-                    view.clips.erase(view.clips.begin() + selectedClip);
-                    selectedClip = -1;
-                    dirty = true;
+            // Delete every selected clip (erase high index -> low so earlier indices stay valid).
+            auto deleteSelection = [&]() {
+                if (selectedClips.empty()) {
+                    return;
                 }
+                for (int ci = (int)view.clips.size() - 1; ci >= 0; ci--) {
+                    bool sel = false;
+                    for (int s : selectedClips) {
+                        if (s == ci) {
+                            sel = true;
+                            break;
+                        }
+                    }
+                    if (sel) {
+                        view.clips.erase(view.clips.begin() + ci);
+                    }
+                }
+                selectedClips.clear();
+                selectedClip = -1;
+                dirty = true;
+            };
+            ImGui::BeginDisabled(selectedClips.empty());
+            std::string delLabel = selectedClips.size() > 1
+                                       ? ("Delete " + std::to_string(selectedClips.size()) + " Clips")
+                                       : std::string("Delete Clip");
+            if (ImGui::Button(delLabel.c_str())) {
+                deleteSelection();
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::Text("%u frames", view.lengthFrames);
 
-            // --- Timeline ---
+            // --- Timeline ---  (ruler, button rows, movechain "Chain" lanes, then the stick row)
             const float rowH = 18.0f;
             const float headerH = 20.0f;
             const float labelW = 72.0f;
             const float stickRowH = 32.0f;
-            const float timelineH = headerH + kNumButtons * rowH + stickRowH + 8.0f;
+            const float childRowH = 26.0f; // taller than button rows so the chain block's name label fits
+            const int nChildRows = (int)view.children.size() < 1 ? 1 : (int)view.children.size(); // >=1 drop lane
+
+            // Which button rows to display. Condensed view drops any button with no clips.
+            std::vector<int> rowButtons; // indices into kButtons[], in display order
+            for (int i = 0; i < kNumButtons; i++) {
+                if (condensed) {
+                    bool used = false;
+                    for (auto& c : view.clips) {
+                        if (c.button == kButtons[i].bit) {
+                            used = true;
+                            break;
+                        }
+                    }
+                    if (!used) {
+                        continue;
+                    }
+                }
+                rowButtons.push_back(i);
+            }
+            const int nRows = (int)rowButtons.size();
+            const float buttonsH = nRows * rowH;
+            const float childrenH = nChildRows * childRowH;
+            const float timelineH = headerH + buttonsH + childrenH + stickRowH + 8.0f;
 
             ImGui::BeginChild("##macroLabels", ImVec2(labelW, timelineH), false);
             {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 ImVec2 p = ImGui::GetCursorScreenPos();
-                for (int i = 0; i < kNumButtons; i++) {
-                    dl->AddText(ImVec2(p.x + 4, p.y + headerH + i * rowH + 1), IM_COL32(220, 220, 220, 255),
-                                kButtons[i].name);
+                for (int v = 0; v < nRows; v++) {
+                    dl->AddText(ImVec2(p.x + 4, p.y + headerH + v * rowH + 1), IM_COL32(220, 220, 220, 255),
+                                kButtons[rowButtons[v]].name);
                 }
-                dl->AddText(ImVec2(p.x + 4, p.y + headerH + kNumButtons * rowH + 8), IM_COL32(150, 220, 150, 255),
+                dl->AddText(ImVec2(p.x + 4, p.y + headerH + buttonsH + 1), IM_COL32(200, 160, 240, 255), "Chain");
+                dl->AddText(ImVec2(p.x + 4, p.y + headerH + buttonsH + childrenH + 8), IM_COL32(150, 220, 150, 255),
                             "Stick");
             }
             ImGui::EndChild();
@@ -475,17 +602,24 @@ void SohMenu::AddMenuDevTools() {
 
             ImGui::BeginChild("##macroCanvas", ImVec2(0, timelineH), true, ImGuiWindowFlags_HorizontalScrollbar);
             {
-                const float contentW = view.lengthFrames * pxPerFrame + 24.0f;
+                uint32_t timelineMaxFrame = view.lengthFrames;
+                for (auto& ch : view.children) {
+                    if (ch.offset + ch.length > timelineMaxFrame) {
+                        timelineMaxFrame = ch.offset + ch.length; // chain blocks may run past the parent's end
+                    }
+                }
+                const float contentW = timelineMaxFrame * pxPerFrame + 24.0f;
                 ImVec2 p0 = ImGui::GetCursorScreenPos();
                 ImGui::InvisibleButton("##canvasbtn", ImVec2(contentW, timelineH - 4.0f));
                 const bool canvasHovered = ImGui::IsItemHovered();
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 const ImVec2 mouse = ImGui::GetMousePos();
                 auto frameX = [&](uint32_t f) { return p0.x + f * pxPerFrame; };
-                auto bitRow = [&](uint32_t bit) -> int {
-                    for (int i = 0; i < kNumButtons; i++) {
-                        if (kButtons[i].bit == bit) {
-                            return i;
+                // map a button bit -> its visible row index (or -1 if its row is hidden in condensed view)
+                auto rowOfBit = [&](uint32_t bit) -> int {
+                    for (int v = 0; v < nRows; v++) {
+                        if (kButtons[rowButtons[v]].bit == bit) {
+                            return v;
                         }
                     }
                     return -1;
@@ -499,21 +633,42 @@ void SohMenu::AddMenuDevTools() {
                     snprintf(buf, sizeof(buf), "%u", f);
                     dl->AddText(ImVec2(x + 2, p0.y), IM_COL32(140, 140, 140, 255), buf);
                 }
-                for (int i = 0; i <= kNumButtons; i++) {
+                for (int i = 0; i <= nRows; i++) {
                     float y = p0.y + headerH + i * rowH;
                     dl->AddLine(ImVec2(p0.x, y), ImVec2(p0.x + contentW, y), IM_COL32(45, 45, 45, 255));
+                }
+                // chain-lane band: brighter divider above, faint separators per lane
+                const float chainTop = p0.y + headerH + buttonsH;
+                dl->AddLine(ImVec2(p0.x, chainTop), ImVec2(p0.x + contentW, chainTop), IM_COL32(90, 70, 120, 255));
+                for (int i = 1; i <= nChildRows; i++) {
+                    float y = chainTop + i * childRowH;
+                    dl->AddLine(ImVec2(p0.x, y), ImVec2(p0.x + contentW, y), IM_COL32(45, 40, 55, 255));
+                }
+                // parent-length marker: where the parent macro's own frames end
+                if (view.lengthFrames > 0) {
+                    float px = frameX(view.lengthFrames);
+                    dl->AddLine(ImVec2(px, p0.y), ImVec2(px, p0.y + timelineH - 8.0f), IM_COL32(150, 150, 70, 180));
                 }
 
                 int hoverClip = -1, hoverEdge = 0;
                 for (int ci = 0; ci < (int)view.clips.size(); ci++) {
                     auto& c = view.clips[ci];
-                    int row = bitRow(c.button);
+                    int row = rowOfBit(c.button);
                     if (row < 0) {
-                        continue;
+                        continue; // button hidden in condensed view
                     }
                     float x0 = frameX(c.startFrame), x1 = frameX(c.endFrame);
                     float y0 = p0.y + headerH + row * rowH + 1.0f, y1 = y0 + rowH - 2.0f;
-                    ImU32 col = (ci == selectedClip) ? IM_COL32(120, 180, 255, 235) : IM_COL32(80, 130, 200, 205);
+                    bool sel = false;
+                    for (int s : selectedClips) {
+                        if (s == ci) {
+                            sel = true;
+                            break;
+                        }
+                    }
+                    ImU32 col = (ci == selectedClip) ? IM_COL32(150, 200, 255, 245)
+                                : sel               ? IM_COL32(120, 180, 255, 235)
+                                                    : IM_COL32(80, 130, 200, 205);
                     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col, 2.0f);
                     dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(20, 40, 80, 255), 2.0f);
                     if (canvasHovered && mouse.y >= y0 && mouse.y <= y1 && mouse.x >= x0 - 3.0f &&
@@ -523,7 +678,30 @@ void SohMenu::AddMenuDevTools() {
                     }
                 }
 
-                float sy = p0.y + headerH + kNumButtons * rowH + stickRowH * 0.5f + 4.0f;
+                // movechain "Chain" lanes (one block per child), aligned to the same frame axis as the buttons
+                int hoverChild = -1;
+                for (int i = 0; i < (int)view.children.size(); i++) {
+                    auto& ch = view.children[i];
+                    float x0 = frameX(ch.offset), x1 = frameX(ch.offset + (ch.length > 0 ? ch.length : 1));
+                    float y0 = chainTop + i * childRowH + 2.0f, y1 = y0 + childRowH - 4.0f;
+                    ImU32 col = (i == selectedChild) ? IM_COL32(200, 150, 255, 235) : IM_COL32(150, 110, 200, 205);
+                    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col, 3.0f);
+                    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(60, 30, 90, 255), 3.0f);
+                    // label: drop the "macros/" library prefix (the lane/color already says it's a chain block)
+                    const char* disp = ch.macroName.c_str();
+                    if (ch.macroName.rfind("macros/", 0) == 0) {
+                        disp += 7;
+                    }
+                    float ty = y0 + ((y1 - y0) - ImGui::GetFontSize()) * 0.5f;
+                    dl->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
+                    dl->AddText(ImVec2(x0 + 4.0f, ty), IM_COL32(255, 255, 255, 255), disp);
+                    dl->PopClipRect();
+                    if (canvasHovered && mouse.x >= x0 && mouse.x <= x1 && mouse.y >= y0 && mouse.y <= y1) {
+                        hoverChild = i;
+                    }
+                }
+
+                float sy = p0.y + headerH + buttonsH + childrenH + stickRowH * 0.5f + 4.0f;
                 for (uint32_t f = 0; f + 1 < view.stickX.size(); f++) {
                     float a = sy - (view.stickY[f] / 127.0f) * (stickRowH * 0.45f);
                     float b = sy - (view.stickY[f + 1] / 127.0f) * (stickRowH * 0.45f);
@@ -537,54 +715,376 @@ void SohMenu::AddMenuDevTools() {
                                 1.5f);
                 }
 
-                if (canvasHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                    selectedClip = hoverClip;
-                    if (hoverClip >= 0) {
-                        dragClip = hoverClip;
-                        dragMode = (hoverEdge == 2) ? 2 : 1;
-                        dragMouseStartX = mouse.x;
-                        dragStart0 = view.clips[hoverClip].startFrame;
-                        dragEnd0 = view.clips[hoverClip].endFrame;
+                // live playback playhead: a moving red line; optionally auto-scroll the timeline to follow it
+                uint32_t playFrame = 0;
+                if (SohSaveAnywhere::Macro_GetPlayhead(editSlot, playFrame)) {
+                    float px = frameX(playFrame);
+                    dl->AddLine(ImVec2(px, p0.y), ImVec2(px, p0.y + timelineH - 8.0f), IM_COL32(255, 70, 70, 255),
+                                2.0f);
+                    dl->AddTriangleFilled(ImVec2(px - 5.0f, p0.y), ImVec2(px + 5.0f, p0.y), ImVec2(px, p0.y + 6.0f),
+                                          IM_COL32(255, 70, 70, 255));
+                    if (followPlayback) {
+                        float viewW = ImGui::GetWindowWidth();
+                        float target = playFrame * pxPerFrame - viewW * 0.5f; // keep the playhead centered
+                        if (target < 0.0f) {
+                            target = 0.0f;
+                        }
+                        ImGui::SetScrollX(target);
                     }
                 }
-                if (dragClip >= 0 && dragClip < (int)view.clips.size() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-                    int d = (int)((mouse.x - dragMouseStartX) / pxPerFrame);
-                    auto& c = view.clips[dragClip];
-                    if (dragMode == 1) {
-                        int ns = (int)dragStart0 + d, ne = (int)dragEnd0 + d;
-                        if (ns < 0) {
-                            ne -= ns;
-                            ns = 0;
+
+                // mouse -> frame, and which button row the cursor is over (or -1)
+                auto mouseFrame = [&]() -> int {
+                    int f = (int)((mouse.x - p0.x) / pxPerFrame);
+                    return f < 0 ? 0 : (f > (int)view.lengthFrames ? (int)view.lengthFrames : f);
+                };
+                int mouseRow = -1; // visible row index under the cursor (-1 if not over a button row)
+                if (mouse.y >= p0.y + headerH) {
+                    int ri = (int)((mouse.y - (p0.y + headerH)) / rowH);
+                    if (ri >= 0 && ri < nRows) {
+                        mouseRow = ri;
+                    }
+                }
+
+                auto inSel = [&](int ci) {
+                    for (int s : selectedClips) {
+                        if (s == ci) {
+                            return true;
                         }
-                        if (ne > (int)view.lengthFrames) {
-                            ns -= (ne - (int)view.lengthFrames);
-                            ne = (int)view.lengthFrames;
-                            if (ns < 0) {
-                                ns = 0;
+                    }
+                    return false;
+                };
+                const bool ctrl = ImGui::GetIO().KeyCtrl;
+                const bool inRuler = mouse.y < p0.y + headerH; // top strip = scrub zone
+
+                if (canvasHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && mouseRow >= 0 &&
+                    view.lengthFrames > 0) {
+                    // Double-click a button row to drop a 1-frame note (press) for that button.
+                    uint32_t f = (uint32_t)mouseFrame();
+                    if (f >= view.lengthFrames) {
+                        f = view.lengthFrames - 1;
+                    }
+                    view.clips.push_back({ kButtons[rowButtons[mouseRow]].bit, f, f + 1 });
+                    selectedClip = (int)view.clips.size() - 1;
+                    selectedClips = { selectedClip };
+                    dragMode = 0;
+                    dragIdx.clear();
+                    boxSelecting = false;
+                    scrubbing = false;
+                    dirty = true;
+                } else if (canvasHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    if (hoverChild >= 0) {
+                        // a movechain block: select it and start dragging its offset
+                        selectedChild = hoverChild;
+                        dragChild = hoverChild;
+                        dragChildMouseX = mouse.x;
+                        dragChildOffset0 = view.children[hoverChild].offset;
+                    } else if (hoverClip >= 0) {
+                        if (ctrl) {
+                            // Ctrl+click: toggle this clip in/out of the selection (no drag).
+                            if (inSel(hoverClip)) {
+                                std::vector<int> keep;
+                                for (int s : selectedClips) {
+                                    if (s != hoverClip) {
+                                        keep.push_back(s);
+                                    }
+                                }
+                                selectedClips.swap(keep);
+                                selectedClip = selectedClips.empty() ? -1 : selectedClips.back();
+                            } else {
+                                selectedClips.push_back(hoverClip);
+                                selectedClip = hoverClip;
+                            }
+                        } else {
+                            // Plain click: keep an existing multi-selection (so you can drag the group),
+                            // otherwise select just this clip.
+                            if (!inSel(hoverClip)) {
+                                selectedClips = { hoverClip };
+                            }
+                            selectedClip = hoverClip;
+                            dragMouseStartX = mouse.x;
+                            if (hoverEdge == 2) {
+                                dragMode = 2; // resize right edge: primary clip only
+                                dragPrimary = hoverClip;
+                                selectedClips = { hoverClip };
+                            } else {
+                                dragMode = 1; // move: snapshot every selected clip, drag together
+                                dragIdx.clear();
+                                dragS0.clear();
+                                dragE0.clear();
+                                for (int s : selectedClips) {
+                                    if (s >= 0 && s < (int)view.clips.size()) {
+                                        dragIdx.push_back(s);
+                                        dragS0.push_back(view.clips[s].startFrame);
+                                        dragE0.push_back(view.clips[s].endFrame);
+                                    }
+                                }
                             }
                         }
-                        c.startFrame = (uint32_t)ns;
-                        c.endFrame = (uint32_t)ne;
+                    } else if (inRuler && view.lengthFrames > 0) {
+                        // ruler strip: scrub the current frame
+                        scrubbing = true;
+                        int f = mouseFrame();
+                        stickFrame = (f >= (int)view.lengthFrames) ? (int)view.lengthFrames - 1 : f;
                     } else {
-                        int ne = (int)dragEnd0 + d;
-                        if (ne <= (int)c.startFrame) {
-                            ne = (int)c.startFrame + 1;
-                        }
-                        if (ne > (int)view.lengthFrames) {
-                            ne = (int)view.lengthFrames;
-                        }
-                        c.endFrame = (uint32_t)ne;
+                        // empty grid body: start a rubber-band box (turns into a click-scrub if not dragged)
+                        boxSelecting = true;
+                        boxIsDrag = false;
+                        boxAnchor = mouse;
+                        boxBaseSel = ctrl ? selectedClips : std::vector<int>();
                     }
+                }
+
+                // ruler scrub drag
+                if (scrubbing && view.lengthFrames > 0 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                    int f = mouseFrame();
+                    stickFrame = (f >= (int)view.lengthFrames) ? (int)view.lengthFrames - 1 : f;
+                }
+
+                // movechain block drag (slide its offset along the timeline)
+                if (dragChild >= 0 && dragChild < (int)view.children.size() &&
+                    ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                    int d = (int)((mouse.x - dragChildMouseX) / pxPerFrame);
+                    int no = (int)dragChildOffset0 + d;
+                    view.children[dragChild].offset = (uint32_t)(no < 0 ? 0 : no);
                     dirty = true;
                 }
+
+                // group move
+                if (dragMode == 1 && !dragIdx.empty() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                    int d = (int)((mouse.x - dragMouseStartX) / pxPerFrame);
+                    int minStart = (int)dragS0[0], maxEnd = (int)dragE0[0];
+                    for (size_t k = 1; k < dragIdx.size(); k++) {
+                        if ((int)dragS0[k] < minStart) {
+                            minStart = (int)dragS0[k];
+                        }
+                        if ((int)dragE0[k] > maxEnd) {
+                            maxEnd = (int)dragE0[k];
+                        }
+                    }
+                    if (minStart + d < 0) {
+                        d = -minStart; // clamp the shared delta so nothing leaves [0, length]
+                    }
+                    if (maxEnd + d > (int)view.lengthFrames) {
+                        d = (int)view.lengthFrames - maxEnd;
+                    }
+                    for (size_t k = 0; k < dragIdx.size(); k++) {
+                        int ci = dragIdx[k];
+                        if (ci >= 0 && ci < (int)view.clips.size()) {
+                            view.clips[ci].startFrame = (uint32_t)((int)dragS0[k] + d);
+                            view.clips[ci].endFrame = (uint32_t)((int)dragE0[k] + d);
+                        }
+                    }
+                    dirty = true;
+                } else if (dragMode == 2 && dragPrimary >= 0 && dragPrimary < (int)view.clips.size() &&
+                           ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                    auto& c = view.clips[dragPrimary];
+                    int ne = (int)((mouse.x - p0.x) / pxPerFrame); // snap right edge to the cursor frame
+                    if (ne <= (int)c.startFrame) {
+                        ne = (int)c.startFrame + 1;
+                    }
+                    if (ne > (int)view.lengthFrames) {
+                        ne = (int)view.lengthFrames;
+                    }
+                    c.endFrame = (uint32_t)ne;
+                    dirty = true;
+                }
+
+                // rubber-band box: live-select intersecting clips and draw the marquee
+                if (boxSelecting && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    float dx = mouse.x - boxAnchor.x, dy = mouse.y - boxAnchor.y;
+                    if (dx > 3.0f || dx < -3.0f || dy > 3.0f || dy < -3.0f) {
+                        boxIsDrag = true;
+                    }
+                    if (boxIsDrag) {
+                        float bx0 = boxAnchor.x < mouse.x ? boxAnchor.x : mouse.x;
+                        float bx1 = boxAnchor.x < mouse.x ? mouse.x : boxAnchor.x;
+                        float by0 = boxAnchor.y < mouse.y ? boxAnchor.y : mouse.y;
+                        float by1 = boxAnchor.y < mouse.y ? mouse.y : boxAnchor.y;
+                        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(120, 180, 255, 40));
+                        dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(150, 200, 255, 200));
+                        std::vector<int> hits = boxBaseSel;
+                        for (int ci = 0; ci < (int)view.clips.size(); ci++) {
+                            int row = rowOfBit(view.clips[ci].button);
+                            if (row < 0) {
+                                continue;
+                            }
+                            float cx0 = frameX(view.clips[ci].startFrame), cx1 = frameX(view.clips[ci].endFrame);
+                            float cy0 = p0.y + headerH + row * rowH + 1.0f, cy1 = cy0 + rowH - 2.0f;
+                            bool overlap = !(bx1 < cx0 || bx0 > cx1 || by1 < cy0 || by0 > cy1);
+                            bool already = false;
+                            for (int s : hits) {
+                                if (s == ci) {
+                                    already = true;
+                                    break;
+                                }
+                            }
+                            if (overlap && !already) {
+                                hits.push_back(ci);
+                            }
+                        }
+                        selectedClips.swap(hits);
+                        selectedClip = selectedClips.empty() ? -1 : selectedClips.back();
+                    }
+                }
+
                 if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                    dragClip = -1;
+                    if (boxSelecting && !boxIsDrag) {
+                        // click in empty grid (no drag): clear selection (unless Ctrl) and scrub there
+                        if (!ctrl) {
+                            selectedClips.clear();
+                            selectedClip = -1;
+                        }
+                        if (view.lengthFrames > 0) {
+                            int f = mouseFrame();
+                            stickFrame = (f >= (int)view.lengthFrames) ? (int)view.lengthFrames - 1 : f;
+                        }
+                    }
                     dragMode = 0;
+                    dragIdx.clear();
+                    dragPrimary = -1;
+                    dragChild = -1;
+                    scrubbing = false;
+                    boxSelecting = false;
+                    boxIsDrag = false;
+                }
+
+                // accept a macro dragged from the Movechain library, dropped onto the timeline
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("MACROCHILD")) {
+                        const char* nm = (const char*)pl->Data;
+                        int frame = (int)((mouse.x - p0.x) / pxPerFrame);
+                        SohSaveAnywhere::MacroChildRef r;
+                        r.macroName = nm;
+                        r.offset = (uint32_t)(frame < 0 ? 0 : frame);
+                        r.length = SohSaveAnywhere::Macro_GetMacroLength(nm);
+                        view.children.push_back(r);
+                        selectedChild = (int)view.children.size() - 1;
+                        dirty = true;
+                    }
+                    ImGui::EndDragDropTarget();
                 }
             }
             ImGui::EndChild();
 
-            ImGui::TextDisabled("Click a clip to select; drag to move, drag the right edge to resize.");
+            // Delete key removes the whole selection (unless a text field is focused).
+            if (!selectedClips.empty() && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+                deleteSelection();
+            }
+
+            if (!selectedClips.empty()) {
+                ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f), "%d note(s) selected", (int)selectedClips.size());
+            }
+            ImGui::TextDisabled("Drag the empty grid to box-select notes (Ctrl to add); Ctrl+click toggles one. "
+                                "Drag the top ruler (or click empty grid) to scrub. "
+                                "Double-click a row to drop a note. Drag a selected clip to move the group, "
+                                "its right edge to resize. Delete key removes the selection. "
+                                "Chain blocks (movechain) sit in their own lanes below the buttons - drag to slide them.");
+
+            // Numeric span editor for one selected clip: set a precise button-hold range without dragging.
+            if (selectedClips.size() == 1 && selectedClips[0] >= 0 && selectedClips[0] < (int)view.clips.size()) {
+                auto& c = view.clips[selectedClips[0]];
+                int s = (int)c.startFrame, e = (int)c.endFrame;
+                ImGui::Text("Selected clip span:");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(100.0f);
+                if (ImGui::InputInt("Start##clip", &s)) {
+                    if (s < 0) {
+                        s = 0;
+                    }
+                    if (s >= e) {
+                        s = e - 1;
+                    }
+                    c.startFrame = (uint32_t)s;
+                    dirty = true;
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(100.0f);
+                if (ImGui::InputInt("End##clip", &e)) {
+                    if (e <= s) {
+                        e = s + 1;
+                    }
+                    if (e > (int)view.lengthFrames) {
+                        e = (int)view.lengthFrames;
+                    }
+                    c.endFrame = (uint32_t)e;
+                    dirty = true;
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("(%d frames held)", (int)c.endFrame - (int)c.startFrame);
+            }
+
+            // --- Length: extend / crop / trim ---
+            if (ImGui::CollapsingHeader("Length (extend / crop / trim)")) {
+                static int cropStart = 0, cropEnd = 0;
+                if (cropEnd <= 0 || cropEnd > (int)view.lengthFrames) {
+                    cropEnd = (int)view.lengthFrames;
+                }
+                if (cropStart < 0) {
+                    cropStart = 0;
+                }
+                auto doCrop = [&](uint32_t s, uint32_t e) {
+                    // Save current edits first, then crop the file, then reload the cropped result.
+                    SohSaveAnywhere::Macro_SaveEdit(editSlot, view.clips, view.stickX, view.stickY, view.children);
+                    if (SohSaveAnywhere::Macro_Crop(editSlot, s, e)) {
+                        SohSaveAnywhere::Macro_LoadForEdit(editSlot, view);
+                        selectedClip = -1;
+                        selectedClips.clear();
+                        selectedChild = -1;
+                        stickFrame = 0;
+                        cropStart = 0;
+                        cropEnd = (int)view.lengthFrames;
+                        dirty = false;
+                    }
+                };
+
+                // Extend: append neutral frames so there's room to paint long held inputs.
+                static int addFrames = 30;
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::InputInt("Add frames", &addFrames);
+                if (addFrames < 1) {
+                    addFrames = 1;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Append to end")) {
+                    SohSaveAnywhere::Macro_SaveEdit(editSlot, view.clips, view.stickX, view.stickY, view.children);
+                    if (SohSaveAnywhere::Macro_Extend(editSlot, (uint32_t)addFrames)) {
+                        SohSaveAnywhere::Macro_LoadForEdit(editSlot, view);
+                        dirty = false;
+                    }
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("New frames are neutral; paint inputs over them.");
+                ImGui::Separator();
+
+                ImGui::Text("Current frame: %d / %u", stickFrame, view.lengthFrames);
+                if (ImGui::Button("Trim before current frame") && view.lengthFrames > 0) {
+                    doCrop((uint32_t)stickFrame, view.lengthFrames);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Trim after current frame") && view.lengthFrames > 0) {
+                    doCrop(0, (uint32_t)stickFrame + 1);
+                }
+                ImGui::Separator();
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::InputInt("Start", &cropStart);
+                ImGui::SameLine();
+                if (ImGui::Button("= cur##cropstart")) {
+                    cropStart = stickFrame;
+                }
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::InputInt("End (exclusive)", &cropEnd);
+                ImGui::SameLine();
+                if (ImGui::Button("= cur##cropend")) {
+                    cropEnd = stickFrame + 1;
+                }
+                if (ImGui::Button("Crop to range") && cropStart >= 0 && cropEnd > cropStart &&
+                    cropEnd <= (int)view.lengthFrames) {
+                    doCrop((uint32_t)cropStart, (uint32_t)cropEnd);
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("Destructive; saves immediately.");
+            }
 
             // --- Stick editor (frame-by-frame) ---
             if (ImGui::CollapsingHeader("Stick Editor (frame-by-frame)") && view.lengthFrames > 0) {
@@ -670,6 +1170,98 @@ void SohMenu::AddMenuDevTools() {
                     dirty = true;
                 }
                 ImGui::EndGroup();
+
+                // Fill a whole range with the current X/Y, so you don't edit 100 frames one at a time.
+                ImGui::Separator();
+                static int fillFrom = 0, fillTo = 0;
+                if (fillTo <= 0 || fillTo > (int)view.lengthFrames) {
+                    fillTo = (int)view.lengthFrames;
+                }
+                if (fillFrom < 0) {
+                    fillFrom = 0;
+                }
+                auto fillStick = [&](int a, int b) {
+                    if (a < 0) {
+                        a = 0;
+                    }
+                    if (b > (int)view.lengthFrames) {
+                        b = (int)view.lengthFrames;
+                    }
+                    for (int f = a; f < b; f++) {
+                        view.stickX[f] = (int8_t)sx;
+                        view.stickY[f] = (int8_t)sy;
+                    }
+                    if (b > a) {
+                        dirty = true;
+                    }
+                };
+                ImGui::SetNextItemWidth(90.0f);
+                ImGui::InputInt("From##fill", &fillFrom);
+                ImGui::SameLine();
+                if (ImGui::Button("= cur##fillfrom")) {
+                    fillFrom = stickFrame;
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(90.0f);
+                ImGui::InputInt("To##fill", &fillTo);
+                ImGui::SameLine();
+                if (ImGui::Button("= end##fillto")) {
+                    fillTo = (int)view.lengthFrames;
+                }
+                if (ImGui::Button("Fill range with this X/Y")) {
+                    fillStick(fillFrom, fillTo);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Hold from current to end")) {
+                    fillStick(stickFrame, (int)view.lengthFrames);
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("applies the X/Y above across the range");
+            }
+
+            // --- Movechain (compose reusable moves by splicing other macros in) ---
+            // The chain blocks live in the main timeline's "Chain" lanes above (drag them there to line them up
+            // with the buttons). This panel is just the library you drag from, plus per-block controls.
+            if (ImGui::CollapsingHeader("Movechain")) {
+                ImGui::TextDisabled("Drag a macro from the library onto the timeline's Chain lane to splice it in.");
+                ImGui::BeginChild("##chainLibrary", ImVec2(220.0f, 150.0f), true);
+                for (auto& it : SohSaveAnywhere::Macro_ListAll()) {
+                    if (it.ref == editSlot) {
+                        continue; // don't chain a macro into itself
+                    }
+                    ImGui::Selectable((it.display + "##" + it.ref).c_str());
+                    if (ImGui::BeginDragDropSource()) {
+                        char nameBuf[128];
+                        snprintf(nameBuf, sizeof(nameBuf), "%s", it.ref.c_str());
+                        ImGui::SetDragDropPayload("MACROCHILD", nameBuf, sizeof(nameBuf));
+                        ImGui::Text("Add %s", it.display.c_str());
+                        ImGui::EndDragDropSource();
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::SameLine();
+
+                ImGui::BeginGroup();
+                if (selectedChild >= 0 && selectedChild < (int)view.children.size()) {
+                    auto& ch = view.children[selectedChild];
+                    ImGui::Text("Selected block: %s", ch.macroName.c_str());
+                    ImGui::Text("Length %u  (spans %u - %u)", ch.length, ch.offset, ch.offset + ch.length);
+                    ImGui::SetNextItemWidth(120.0f);
+                    int off = (int)ch.offset;
+                    if (ImGui::InputInt("Offset", &off)) {
+                        ch.offset = (uint32_t)(off < 0 ? 0 : off);
+                        dirty = true;
+                    }
+                    if (ImGui::Button("Remove block")) {
+                        view.children.erase(view.children.begin() + selectedChild);
+                        selectedChild = -1;
+                        dirty = true;
+                    }
+                } else {
+                    ImGui::TextDisabled("Click a Chain block in the timeline above to\nselect it, then adjust or remove it here.");
+                }
+                ImGui::EndGroup();
+                ImGui::TextDisabled("Chain blocks replace the parent's inputs over their span. Save to apply.");
             }
         })
         .HideInSearch(true);

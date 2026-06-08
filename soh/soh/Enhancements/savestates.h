@@ -55,7 +55,23 @@ class SaveStateMgr {
     SaveStateMgr(const SaveStateMgr& rhs) = delete;
 
     void ProcessSaveStateRequests(void);
+
+    // Synchronous, notification-free capture/restore for tooling (e.g. macro frame-reverse ring + keyframes).
+    // Slots are independent of the user-facing F5/F7 slots. No-op outside gameplay.
+    void QuietSave(unsigned int slot);
+    void QuietLoad(unsigned int slot);
+    bool HasState(unsigned int slot);
+    void EraseState(unsigned int slot);
 };
 extern std::shared_ptr<SaveStateMgr> gSaveStateMgr;
+
+// Convenience wrappers around the global SaveStateMgr, so callers don't need to pull in OTRGlobals.
+// All no-op safely if the manager or play state isn't available.
+namespace SaveStates {
+void QuietSave(unsigned int slot);
+void QuietLoad(unsigned int slot);
+bool Has(unsigned int slot);
+void Erase(unsigned int slot);
+} // namespace SaveStates
 
 #endif
