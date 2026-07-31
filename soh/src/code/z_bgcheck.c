@@ -28,6 +28,11 @@
 #define COLPOLY_IGNORE_ENTITY (1 << 1)
 #define COLPOLY_IGNORE_PROJECTILES (1 << 2)
 
+// SOH [ClipLab] telemetry tap: captures the player's per-frame wall resolution (see clipLab.cpp).
+extern s32 gClipLabWallTapEnabled;
+extern void ClipLab_OnEntityWallCheck(Actor* actor, Vec3f* posPrev, Vec3f* posNext, Vec3f* posResult, f32 radius,
+                                      f32 checkHeight, s32 result, CollisionPoly* poly, s32 bgId);
+
 // func_80041DB8, SurfaceType wall properties
 s32 D_80119D90[32] = {
     0, 1, 3, 5, 8, 16, 32, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -2025,6 +2030,10 @@ s32 BgCheck_CheckWallImpl(CollisionContext* colCtx, u16 xpFlags, Vec3f* posResul
                 result = true;
             }
         }
+    }
+    // SOH [ClipLab]
+    if (gClipLabWallTapEnabled) {
+        ClipLab_OnEntityWallCheck(actor, posPrev, posNext, posResult, radius, checkHeight, result, *outPoly, *outBgId);
     }
     return result;
 }

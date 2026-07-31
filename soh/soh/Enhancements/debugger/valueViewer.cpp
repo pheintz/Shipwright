@@ -3,6 +3,8 @@
 #include "soh/SohGui/SohGui.hpp"
 #include "soh/OTRGlobals.h"
 #include "soh/ShipInit.hpp"
+#include <cstring>
+#include <cstdio>
 
 extern "C" {
 #include <z64.h>
@@ -14,6 +16,8 @@ extern PlayState* gPlayState;
 void GfxPrint_SetColor(GfxPrint* printer, u32 r, u32 g, u32 b, u32 a);
 void GfxPrint_SetPos(GfxPrint* printer, s32 x, s32 y);
 s32 GfxPrint_Printf(GfxPrint* printer, const char* fmt, ...);
+// Detects whether a cutscene pointer is actually an OTR resource path (how the engine resolves actor cutscenes).
+int ResourceMgr_OTRSigCheck(char* imgData);
 }
 
 #define CVAR_NAME CVAR_DEVELOPER_TOOLS("ValueViewerEnablePrinting")
@@ -21,6 +25,126 @@ s32 GfxPrint_Printf(GfxPrint* printer, const char* fmt, ...);
 #define CVAR_VALUE CVarGetInteger(CVAR_NAME, CVAR_DEFAULT)
 
 ImVec4 WHITE = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+
+// "Last watched cutscene" tracking shared by the CS name row and the injector panel. The row only
+// dereferences csCtx.segment while the cutscene system is actively running it; pointers planted by the
+// injector are marked known here (their identity is certain -- they're our own literals), so the row
+// names them immediately without ever reading through an unverified pointer.
+static char sCsNameBuf[96] = "(none)";
+static void* sCsLastKnownSeg = NULL;
+
+// Cutscene pointers the injector can plant. These are string literals with static storage, so their addresses
+// are stable for the whole run -- that's what makes a planted pointer identifiable later (and what lets Save
+// Anywhere store a plant by NAME and re-plant the identical literal on load, see CutsceneInjector_* below).
+static const char* kInjectableCutscenePaths[] = {
+    "__OTR__scenes/shared/spot05_scene/gMinuetCs",
+    "__OTR__scenes/shared/spot17_scene/gDeathMountainCraterBoleroCs",
+    "__OTR__scenes/nonmq/ice_doukutu_scene/gIceCavernSerenadeCs",
+    "__OTR__scenes/shared/tokinoma_scene/gTempleOfTimePreludeCs",
+    "__OTR__scenes/shared/hakasitarelay_scene/gSongOfStormsCs",
+    "__OTR__scenes/shared/hakaana_ouke_scene/gSunSongGraveSunSongTeachCs",
+    "__OTR__scenes/shared/hakaana_ouke_scene/gSunSongGraveSunSongTeachPart2Cs",
+    "__OTR__scenes/shared/nakaniwa_scene/gZeldasCourtyardLullabyCs",
+    "__OTR__scenes/shared/nakaniwa_scene/gZeldasCourtyardMeetCs",
+    "__OTR__scenes/shared/nakaniwa_scene/gZeldasCourtyardWindowCs",
+    "__OTR__scenes/shared/nakaniwa_scene/gZeldasCourtyardGanonCs",
+    "__OTR__scenes/shared/spot00_scene/gHyruleFieldIntroCs",
+    "__OTR__scenes/shared/spot00_scene/gHyruleFieldGetOoTCs",
+    "__OTR__scenes/shared/spot00_scene/gHyruleFieldZeldaSongOfTimeCs",
+    "__OTR__scenes/shared/spot00_scene/gHyruleFieldEastEponaJumpCs",
+    "__OTR__scenes/shared/spot00_scene/gHyruleFieldWestEponaJumpCs",
+    "__OTR__scenes/shared/spot00_scene/gHyruleFieldSouthEponaJumpCs",
+    "__OTR__scenes/shared/spot00_scene/gHyruleFieldGateEponaJumpCs",
+    "__OTR__scenes/shared/spot01_scene/gKakarikoVillageIntroCs",
+    "__OTR__scenes/shared/spot02_scene/gGraveyardIntroCs",
+    "__OTR__scenes/shared/spot04_scene/gKokiriForestDekuSproutCs",
+    "__OTR__scenes/shared/spot06_scene/gLakeHyliaIntroCs",
+    "__OTR__scenes/shared/spot06_scene/gLakeHyliaOwlCs",
+    "__OTR__scenes/shared/spot07_scene/gZorasDomainIntroCs",
+    "__OTR__scenes/shared/spot08_scene/gZorasFountainIntroCs",
+    "__OTR__scenes/shared/spot09_scene/gGerudoValleyIntroCs",
+    "__OTR__scenes/shared/spot09_scene/gGerudoValleyBridgeJumpFieldFortressCs",
+    "__OTR__scenes/shared/spot09_scene/gGerudoValleyBridgeJumpFortressToFieldCs",
+    "__OTR__scenes/shared/spot11_scene/gDesertColossusIntroCs",
+    "__OTR__scenes/shared/spot12_scene/gGerudoFortressIntroCs",
+    "__OTR__scenes/shared/spot12_scene/gGerudoFortressFirstCaptureCs",
+    "__OTR__scenes/shared/spot15_scene/gHyruleCastleIntroCs",
+    "__OTR__scenes/shared/spot16_scene/gDMTIntroCs",
+    "__OTR__scenes/shared/spot16_scene/gDMTOwlCs",
+    "__OTR__scenes/shared/spot17_scene/gDeathMountainCraterIntroCs",
+    "__OTR__scenes/shared/spot18_scene/gGoronCityIntroCs",
+    "__OTR__scenes/shared/spot18_scene/gGoronCityDarunia01Cs",
+    "__OTR__scenes/shared/spot18_scene/gGoronCityDaruniaCorrectCs",
+    "__OTR__scenes/shared/spot18_scene/gGoronCityDaruniaWrongCs",
+    "__OTR__scenes/shared/spot20_scene/gLonLonRanchIntroCs",
+    "__OTR__scenes/nonmq/ydan_scene/gDekuTreeIntroCs",
+    "__OTR__scenes/nonmq/ddan_scene/gDcOpeningCs",
+    "__OTR__scenes/nonmq/bdan_scene/gJabuJabuIntroCs",
+    "__OTR__scenes/shared/jyasinboss_scene/gSpiritBossNabooruKnuckleIntroCs",
+    "__OTR__scenes/shared/jyasinboss_scene/gSpiritBossNabooruKnuckleDefeatCs",
+    "__OTR__scenes/shared/yousei_izumi_yoko_scene/gGreatFairyDinsFireCs",
+    "__OTR__scenes/shared/yousei_izumi_yoko_scene/gGreatFairyFaroresWindCs",
+    "__OTR__scenes/shared/yousei_izumi_yoko_scene/gGreatFairyNayrusLoveCs",
+    "__OTR__scenes/shared/daiyousei_izumi_scene/gGreatFairyMagicCs",
+    "__OTR__scenes/shared/daiyousei_izumi_scene/gGreatFairyDoubleMagicCs",
+    "__OTR__scenes/shared/daiyousei_izumi_scene/gGreatFairyDoubleDefenseCs",
+    "__OTR__scenes/shared/ganon_tou_scene/gGanonsCastleIntroCs",
+    "__OTR__scenes/shared/ganon_tou_scene/gRainbowBridgeCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gForestBarrierCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gFireBarrierCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gWaterBarrierCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gShadowBarrierCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gSpiritBarrierCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gLightBarrierCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gTowerBarrierCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gForestTrialSageCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gFireTrialSageCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gWaterTrialSageCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gShadowTrialSageCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gSpiritTrialSageCs",
+    "__OTR__scenes/nonmq/ganontika_scene/gLightTrialSageCs",
+    "__OTR__scenes/shared/tokinoma_scene/gTempleOfTimeIntroCs",
+    "__OTR__scenes/shared/tokinoma_scene/gTempleOfTimeFirstAdultCs",
+};
+constexpr int kNumInjectableCutscenes = (int)(sizeof(kInjectableCutscenePaths) / sizeof(kInjectableCutscenePaths[0]));
+
+// Plant `path`'s literal into csCtx.segment and mark it as the last watched cutscene -- exactly what the
+// "Inject Cutscene Pointer" button does, factored out so Save Anywhere can replay a stored plant on load.
+static void CutsceneInjector_Plant(const char* path) {
+    gPlayState->csCtx.segment = (void*)path;
+    const char* slash = strrchr(path, '/');
+    const char* nm = (slash != NULL) ? slash + 1 : path;
+    strncpy(sCsNameBuf, nm, sizeof(sCsNameBuf) - 1);
+    sCsNameBuf[sizeof(sCsNameBuf) - 1] = '\0';
+    sCsLastKnownSeg = (void*)path;
+}
+
+const char* CutsceneInjector_GetPlantedPath() {
+    if (gPlayState == NULL || gPlayState->csCtx.segment == NULL) {
+        return NULL;
+    }
+    // Pointer identity only -- never dereferenced. When idle, csCtx.segment is recycled garbage by design
+    // (wrong warps depend on that), so reading through it to sniff for "__OTR__" could fault.
+    for (int i = 0; i < kNumInjectableCutscenes; i++) {
+        if (gPlayState->csCtx.segment == (void*)kInjectableCutscenePaths[i]) {
+            return kInjectableCutscenePaths[i];
+        }
+    }
+    return NULL;
+}
+
+bool CutsceneInjector_PlantPath(const char* path) {
+    if (gPlayState == NULL || path == NULL) {
+        return false;
+    }
+    for (int i = 0; i < kNumInjectableCutscenes; i++) {
+        if (strcmp(path, kInjectableCutscenePaths[i]) == 0) {
+            CutsceneInjector_Plant(kInjectableCutscenePaths[i]);
+            return true;
+        }
+    }
+    return false;
+}
 
 // clang-format off
 std::vector<ValueTableElement> valueTable = {
@@ -32,11 +156,51 @@ std::vector<ValueTableElement> valueTable = {
     { "Room ID",            "play->roomCtx.curRoom.num",            "ROOM:",   TYPE_S8,    true,  []() -> void* { return &gPlayState->roomCtx.curRoom.num; },           WHITE },
     { "Entrance ID",        "gSaveContext.entranceIndex",           "ENTR:",   TYPE_S32,   false, []() -> void* { return &gSaveContext.entranceIndex; },                WHITE },
     { "Cutscene ID",        "gSaveContext.cutsceneIndex",           "CUTS:",   TYPE_S32,   false, []() -> void* { return &gSaveContext.cutsceneIndex; },                WHITE },
+    // Rendered as a string: segment is a host pointer (8 bytes on x64), so a TYPE_U32 read would show only
+    // the truncated low half. Note that Play_Init's func_8006450C resets csCtx.state and unk_0C but NOT
+    // segment -- it keeps whatever was in the recycled PlayState memory, which is what the row below relies on.
+    { "Cutscene Pointer",   "play->csCtx.segment",                  "CSPTR:",  TYPE_STRING, true, []() -> void* {
+        static char buf[24];
+        snprintf(buf, sizeof(buf), "%p", gPlayState->csCtx.segment);
+        return (void*)buf;
+    }, WHITE },
+    // Read-only: resolve the cutscene pointer to a name. Actor-set cutscenes (spells/songs/warps/medallions)
+    // store an OTR path like "__OTR__scenes/.../gMinuetCs"; we show the trailing symbol (gMinuetCs). Scene-
+    // embedded cutscenes hold raw command data (not a path), so those read as "(scene/non-OTR)".
+    //
+    // IMPORTANT: csCtx.segment is deliberately NEVER initialized by the engine (PlayState memory is recycled),
+    // and wrong warps depend on the engine consuming that stale value -- so it must not be sanitized at the
+    // source. We only dereference it here while the cutscene system is actively running it (a real writer set
+    // it); when idle we keep showing the last resolved name if the pointer hasn't changed, and refuse to read
+    // through values we never saw live (could be recycled garbage).
+    { "Cutscene Name",      "csCtx.segment (resolved)",             "CS:",     TYPE_STRING, true, []() -> void* {
+        char* seg = (char*)gPlayState->csCtx.segment;
+        if (seg == NULL) {
+            strcpy(sCsNameBuf, "(none)");
+        } else if (gPlayState->csCtx.state != CS_STATE_IDLE) {
+            if (ResourceMgr_OTRSigCheck(seg)) {
+                const char* slash = strrchr(seg, '/');
+                const char* nm = (slash != NULL) ? slash + 1 : seg;
+                strncpy(sCsNameBuf, nm, sizeof(sCsNameBuf) - 1);
+                sCsNameBuf[sizeof(sCsNameBuf) - 1] = '\0';
+            } else {
+                strcpy(sCsNameBuf, "(scene/non-OTR)");
+            }
+            sCsLastKnownSeg = seg;
+        } else if (seg != sCsLastKnownSeg) {
+            strcpy(sCsNameBuf, "(stale/unverified)"); // never seen live (e.g. wrong-warp leftover) -- don't deref
+        }
+        // else: idle but matching the last known pointer (watched live, or planted by the injector below)
+        // -> sCsNameBuf still holds its name
+        return (void*)sCsNameBuf;
+    }, WHITE },
     { "Link X",             "Player->actor.world.pos.x",            "X:",      TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.world.pos.x; }, WHITE },
     { "Link Y",             "Player->actor.world.pos.y",            "Y:",      TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.world.pos.y; }, WHITE },
     { "Link Z",             "Player->actor.world.pos.z",            "Z:",      TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.world.pos.z; }, WHITE },
     { "Link Yaw",           "Player->actor.world.rot.y",            "ROT:",    TYPE_S16,   true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.world.rot.y; }, WHITE },
     { "Link Model Rotation","Player->actor.shape.rot.y",            "MROT:",   TYPE_S16,   true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.shape.rot.y; }, WHITE },
+    { "Aim Pitch (Up/Down)","Player->actor.focus.rot.x",            "AIMP:",   TYPE_S16,   true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.focus.rot.x; }, WHITE },
+    { "Aim Yaw (Left/Right)","Player->actor.focus.rot.y",           "AIMY:",   TYPE_S16,   true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.focus.rot.y; }, WHITE },
     { "Link Velocity",      "Player->linearVelocity",               "V:",      TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->linearVelocity; },    WHITE },
     { "Link X Velocity",    "Player->actor.velocity.x",             "XV:",     TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.velocity.x; },  WHITE },
     { "Link Y Velocity",    "Player->actor.velocity.y",             "YV:",     TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.velocity.y; },  WHITE },
@@ -53,7 +217,6 @@ std::vector<ValueTableElement> valueTable = {
     "Time of Day" x16 0x8011AC8C
     "Global Frame Counter" s32 0x801C8DFC
     "Lit Deku Stick Timer" u16 0x801DBB40
-    "Cutscene Pointer" u32 0x801CAAC8
     "Get Item Value" s8 0x801DB714
     "Last RNG Value" x32 0x80105A80
     "Last Item Button Pressed" u8 0x801DB430
@@ -187,6 +350,52 @@ void ValueViewerWindow::DrawElement() {
     UIWidgets::PopStyleCheckbox();
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Activates Link X/Y/Z and model rotation, printed at column 3 (rows 7+).");
+    }
+
+    // --- Cutscene pointer injection (wrong-warp research) ---
+    // Sets the "last watched cutscene" state exactly as if the selected cutscene had just been watched:
+    // csCtx.segment holds its pointer and the CS name row shows it. NOTHING PLAYS -- this only writes the
+    // field the game's own actor cutscenes write. The engine consumes it later through its normal
+    // entrance-cutscene path when cutsceneIndex >= 0xFFF0 (console: cs_index FFF3 then entrance/warp) --
+    // the same consumption a real wrong-warp leftover gets.
+    // Scene-EMBEDDED cutscenes aren't named assets and can't be listed here; capture those from a donor
+    // scene with the cs_capture / cs_plant console commands instead.
+    if (ImGui::CollapsingHeader("Cutscene Pointer Injection")) {
+        static int selectedCs = 0;
+        auto csLabel = [](const char* path) -> const char* {
+            const char* slash = strrchr(path, '/');
+            return slash != NULL ? slash + 1 : path;
+        };
+
+        UIWidgets::PushStyleCombobox(THEME_COLOR);
+        ImGui::SetNextItemWidth(320.0f);
+        if (ImGui::BeginCombo("##csInjectSelect", csLabel(kInjectableCutscenePaths[selectedCs]))) {
+            for (int i = 0; i < kNumInjectableCutscenes; i++) {
+                if (ImGui::Selectable(csLabel(kInjectableCutscenePaths[i]), i == selectedCs)) {
+                    selectedCs = i;
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("%s", kInjectableCutscenePaths[i]);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        UIWidgets::PopStyleCombobox();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(gPlayState == NULL);
+        if (ImGui::Button("Inject Cutscene Pointer")) {
+            // Marks it as the last watched cutscene so the CS name row names it immediately -- the state is
+            // now indistinguishable from having just watched it. Nothing is played or triggered.
+            CutsceneInjector_Plant(kInjectableCutscenePaths[selectedCs]);
+        }
+        ImGui::EndDisabled();
+        if (gPlayState != NULL) {
+            const bool planted = gPlayState->csCtx.segment == (void*)kInjectableCutscenePaths[selectedCs];
+            ImGui::TextDisabled("csCtx.segment = %p%s", gPlayState->csCtx.segment,
+                                planted ? "  (planted as last watched -- nothing plays)" : "");
+        } else {
+            ImGui::TextDisabled("Enter the game to inject.");
+        }
     }
 
     ImGui::BeginGroup();

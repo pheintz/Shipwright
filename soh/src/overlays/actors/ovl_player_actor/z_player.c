@@ -12017,6 +12017,12 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
                 this->actor.velocity.z += this->pushedSpeed * Math_CosS(this->pushedYaw);
             }
 
+            { // SOH [GroundClipFinder] inject launch velocity AFTER the action func, BEFORE the
+              // position integration -- the only window where a forced downward velocity survives
+              // to actually descend Link (a grounded action func zeroes it otherwise).
+                extern void GroundClip_OnPlayerMove(Actor * actor);
+                GroundClip_OnPlayerMove(&this->actor);
+            }
             Actor_UpdatePos(&this->actor);
             Player_ProcessSceneCollision(play, this);
         } else {

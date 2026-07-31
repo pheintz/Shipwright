@@ -1297,6 +1297,14 @@ typedef enum {
     // ```
     // #### `args`
     // - None
+    VB_KALEIDO_PAUSE_OPEN,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // #### `args`
+    // - None
     VB_KALEIDO_UNPAUSE_CLOSE,
 
     // #### `result`

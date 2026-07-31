@@ -83,6 +83,12 @@ void func_8006376C(u8 x, u8 y, u8 colorId, const char* text) {
     char* bufText;
     s16 i;
 
+    // SOH: suppress the camera debugger text overlay (debug-cam coords + setting/mode readout) when
+    // the user has hidden it, for a clean free-fly view. Buffering nothing leaves the draw empty.
+    if (CVarGetInteger(CVAR_DEVELOPER_TOOLS("HideDebugCamOverlay"), 0)) {
+        return;
+    }
+
     buf = &D_8015FA98[D_8011E0B0];
     if (D_8011E0B0 < 0x16) {
         buf->x = x;

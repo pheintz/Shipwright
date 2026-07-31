@@ -53,6 +53,7 @@ bool sRingHasAny = false;
 uint32_t sRingLatest = 0;       // highest sPlayIndex captured into the ring
 bool sRewindPending = false;    // a back-step is queued; serviced at the post-frame safe point
 uint32_t sRewindRestoreIdx = 0; // sPlayIndex to restore (= target display - 1)
+int32_t sRingSceneNum = -1;     // scene the ring's frames belong to; a change invalidates every one of them
 
 unsigned int RingSlot(uint32_t frameIdx) {
     return kRingSlotBase + (frameIdx % kRingFrames);
@@ -73,6 +74,7 @@ void RingClear() {
     sRingHasAny = false;
     sRingLatest = 0;
     sRewindPending = false;
+    sRingSceneNum = -1;
 }
 bool sSeedOverrideActive = false;
 uint32_t sBaseSeed = 0;
@@ -85,6 +87,15 @@ std::string sSlotFileName;
 std::vector<Input> sRecordFrames;
 std::vector<Input> sPlayFrames;
 uint32_t sPlayIndex = 0;
+uint32_t sWriteCounter = 0; // bumped on every Macro_StopRecording file write (see Macro_GetWriteCounter)
+
+// On-screen toast for failures the user would otherwise only see in the log (buttons appearing to do nothing).
+void NotifyOverlay(const char* msg) {
+    auto ctx = Ship::Context::GetInstance();
+    if (ctx != nullptr && ctx->GetWindow() != nullptr && ctx->GetWindow()->GetGui() != nullptr) {
+        ctx->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(3.0f, true, "%s", msg);
+    }
+}
 
 std::filesystem::path GetFolder() {
     return std::filesystem::path(Ship::Context::GetPathRelativeToAppDirectory("Save")) / "save_anywhere";
@@ -190,6 +201,9 @@ void FlattenInto(const MacroData& m, std::vector<Input>& out, uint32_t base, std
         }
         MacroData cm;
         if (!ReadMacroFile(MacroPathForSlot(ch.macroName), cm)) {
+            SPDLOG_WARN("[Macro] Chain child '{}' missing (deleted?) -- splice at offset {} skipped; "
+                        "those frames play as the parent recorded them",
+                        ch.macroName, ch.offset);
             continue;
         }
         visiting.push_back(ch.macroName);
@@ -268,6 +282,7 @@ void Macro_StartRecording(const std::string& slotFileName) {
     sPhase = Phase::WaitTransStart;
     if (!Load(slotFileName)) { // savewarp to the start state under sBaseSeed
         SPDLOG_ERROR("[Macro] Failed to load start state '{}'; recording aborted", slotFileName);
+        NotifyOverlay("macro: failed to load the start state");
         ResetRuntime(); // undo the armed state so the seed override doesn't leak into normal play
         return;
     }
@@ -294,22 +309,53 @@ void Macro_StopRecording() {
     }
     if (!sRecordFrames.empty()) {
         MacroData m;
+        // A re-record replaces the frames but must not sever the macro's movechain: carry the existing
+        // file's children over (every other write path -- Crop/Extend/SaveEdit -- preserves them too).
+        MacroData old;
+        if (ReadMacroFile(MacroPathForSlot(sSlotFileName), old)) {
+            m.children = old.children;
+        }
         m.rngSeed = sBaseSeed;
         m.frames = sRecordFrames;
         if (WriteMacroFile(MacroPathForSlot(sSlotFileName), m)) {
+            sWriteCounter++;
             SPDLOG_INFO("[Macro] Saved macro for '{}' ({} frames)", sSlotFileName, (uint32_t)m.frames.size());
+            // If this macro is the open edit session, refresh it so a stale SaveEdit can't clobber the new take.
+            if (sEditSlot == sSlotFileName) {
+                sEditSeed = m.rngSeed;
+                sEditFrames = m.frames;
+                sEditChildren = m.children;
+            }
+        } else {
+            SPDLOG_ERROR("[Macro] Failed to write macro file for '{}'", sSlotFileName);
+            NotifyOverlay("macro: failed to write the file");
         }
     }
     ResetRuntime();
+}
+
+void Macro_AbortRecording() {
+    if (sState != MacroState::Recording) {
+        return;
+    }
+    SPDLOG_INFO("[Macro] Recording aborted (discarded {} frames)", (uint32_t)sRecordFrames.size());
+    ResetRuntime(); // drop the take without writing; any existing file is left intact
 }
 
 void Macro_Play(const std::string& macroRef) {
     if (gPlayState == nullptr) {
         return;
     }
+    if (sState == MacroState::Recording) {
+        // Starting playback would ResetRuntime() and silently destroy the in-progress take.
+        SPDLOG_WARN("[Macro] Ignoring play of '{}' while recording -- Stop & Save or Abort the take first", macroRef);
+        NotifyOverlay("macro: stop or abort the recording first");
+        return;
+    }
     MacroData m;
     if (!ReadMacroFile(MacroPathForSlot(macroRef), m)) {
         SPDLOG_ERROR("[Macro] No macro for '{}'", macroRef);
+        NotifyOverlay("macro: no recording found");
         return;
     }
     ResetRuntime();
@@ -331,6 +377,7 @@ void Macro_Play(const std::string& macroRef) {
         sPhase = Phase::WaitTransStart;
         if (!Load(macroRef)) {
             SPDLOG_ERROR("[Macro] Failed to load start state '{}'; playback aborted", macroRef);
+            NotifyOverlay("macro: failed to load the start state (save spot deleted?)");
             ResetRuntime(); // undo the armed state so the seed override doesn't leak into normal play
             return;
         }
@@ -348,6 +395,14 @@ void Macro_Stop() {
 
 MacroState Macro_GetState() {
     return sState;
+}
+
+std::string Macro_GetRecordingTarget() {
+    return sState == MacroState::Recording ? sSlotFileName : std::string();
+}
+
+uint32_t Macro_GetWriteCounter() {
+    return sWriteCounter;
 }
 
 void Macro_StepTogglePause() {
@@ -376,6 +431,11 @@ void Macro_StepBack(int frames) {
         target = 1; // can't re-render before the first captured frame
     }
     uint32_t restoreIdx = (uint32_t)(target - 1);
+    // A failed capture (e.g. an OOM'd QuietSave) can leave a hole in the ring; walk back to the nearest
+    // captured frame instead of wedging on the missing index forever.
+    for (uint32_t tries = kRingFrames; tries > 0 && restoreIdx > 0 && !RingHas(restoreIdx); tries--) {
+        restoreIdx--;
+    }
     if (RingHas(restoreIdx)) {
         sRewindRestoreIdx = restoreIdx;
         sRewindPending = true;
@@ -432,12 +492,25 @@ uint32_t Macro_GetMacroLength(const std::string& slotFileName) {
 std::vector<MacroListItem> Macro_ListAll() {
     std::vector<MacroListItem> out;
     std::error_code ec;
-    // Slot-attached macros: <slot>.macro sitting next to the .bin in save_anywhere/
-    for (auto& e : std::filesystem::directory_iterator(GetFolder(), ec)) {
-        if (e.is_regular_file() && e.path().extension() == ".macro") {
-            std::string stem = e.path().stem().string();
-            out.push_back({ stem + ".bin", stem });
+    // Slot-attached macros: <slot>.macro sitting next to the .bin, at the save_anywhere root or in any
+    // save-spot folder. The "macros" folder is the standalone library below, so it's skipped here.
+    const auto root = GetFolder();
+    for (auto& e : std::filesystem::recursive_directory_iterator(
+             root, std::filesystem::directory_options::skip_permission_denied, ec)) {
+        if (!e.is_regular_file(ec) || e.path().extension() != ".macro") {
+            continue;
         }
+        std::error_code relEc;
+        auto rel = std::filesystem::relative(e.path(), root, relEc);
+        if (relEc) {
+            continue;
+        }
+        std::string relStr = rel.generic_string();
+        if (relStr.rfind("macros/", 0) == 0) {
+            continue; // standalone library macro, listed with its own prefix below
+        }
+        relStr.erase(relStr.size() - 6); // drop ".macro"; the ref is the slot's .bin path
+        out.push_back({ relStr + ".bin", relStr });
     }
     // Standalone library macros: save_anywhere/macros/<name>.macro
     for (auto& e : std::filesystem::directory_iterator(GetFolder() / "macros", ec)) {
@@ -494,6 +567,43 @@ bool Macro_Extend(const std::string& macroRef, uint32_t addFrames) {
         sEditFrames = m.frames;
     }
     return WriteMacroFile(MacroPathForSlot(macroRef), m);
+}
+
+bool Macro_Delete(const std::string& macroRef) {
+    std::error_code ec;
+    bool removed = std::filesystem::remove(MacroPathForSlot(macroRef), ec);
+    if (ec) {
+        SPDLOG_ERROR("[Macro] Failed to delete '{}': {}", macroRef, ec.message());
+        return false;
+    }
+    // If this macro is the open edit session, drop it so the editor doesn't keep stale data.
+    if (sEditSlot == macroRef) {
+        sEditSlot.clear();
+        sEditFrames.clear();
+        sEditChildren.clear();
+    }
+    SPDLOG_INFO("[Macro] Deleted '{}' ({})", macroRef, removed ? "removed" : "did not exist");
+    return removed;
+}
+
+std::vector<std::string> Macro_FindParentsOf(const std::string& macroRef) {
+    std::vector<std::string> parents;
+    for (const auto& item : Macro_ListAll()) {
+        if (item.ref == macroRef) {
+            continue;
+        }
+        MacroData m;
+        if (!ReadMacroFile(MacroPathForSlot(item.ref), m)) {
+            continue;
+        }
+        for (const auto& ch : m.children) {
+            if (ch.macroName == macroRef) {
+                parents.push_back(item.ref);
+                break;
+            }
+        }
+    }
+    return parents;
 }
 
 bool Macro_LoadForEdit(const std::string& slotFileName, MacroEditView& outView) {
@@ -594,7 +704,42 @@ extern "C" void SaveAnywhereMacro_ProcessFrame(void) {
     }
 
     if (sState == MacroState::Recording) {
-        sRecordFrames.push_back(*input); // full Input, verbatim
+        // Re-derive this frame's deltas IN PLACE, relative to the PREVIOUS RECORDED frame, rather than trusting
+        // the padmgr's accumulators. During frame-by-frame stepping the game tick is frozen between steps, so
+        // GameState_ReqPadData (which resets press/rel each frame) is skipped while the padmgr keeps accumulating
+        // press/rel/press.stick across the frozen frames -- which would otherwise corrupt both what the game does
+        // this step AND what we record. We fix *input itself so the game executes exactly what we save. cur is
+        // always current; rel.stick is recomputed from cur with the same deadzone the padmgr uses.
+        // (For normal 1:1 recording this reproduces the padmgr's values, so it's a no-op there.)
+        auto adjustStick = [](s8 c) -> s8 {
+            if (c > 7) {
+                return (s8)((c < 0x43) ? c - 7 : 0x43 - 7);
+            }
+            if (c < -7) {
+                return (s8)((c > -0x43) ? c + 7 : -0x43 + 7);
+            }
+            return 0;
+        };
+        input->rel.stick_x = adjustStick(input->cur.stick_x);
+        input->rel.stick_y = adjustStick(input->cur.stick_y);
+        input->rel.right_stick_x = adjustStick(input->cur.right_stick_x);
+        input->rel.right_stick_y = adjustStick(input->cur.right_stick_y);
+        if (!sRecordFrames.empty()) {
+            const OSContPad& prevCur = sRecordFrames.back().cur;
+            uint32_t diff = prevCur.button ^ input->cur.button;
+            input->prev = prevCur;
+            input->press.button = input->cur.button & diff;
+            input->rel.button = prevCur.button & diff;
+            input->press.stick_x = (s8)(input->cur.stick_x - prevCur.stick_x);
+            input->press.stick_y = (s8)(input->cur.stick_y - prevCur.stick_y);
+            input->press.right_stick_x = (s8)(input->cur.right_stick_x - prevCur.right_stick_x);
+            input->press.right_stick_y = (s8)(input->cur.right_stick_y - prevCur.right_stick_y);
+        } else {
+            input->prev = input->cur;
+            input->press = {};
+            input->rel.button = 0;
+        }
+        sRecordFrames.push_back(*input); // record exactly what the game will execute this frame
     } else if (sState == MacroState::Playing) {
         if (sPlayIndex < sPlayFrames.size()) {
             *input = sPlayFrames[sPlayIndex];
@@ -630,23 +775,39 @@ extern "C" void SaveAnywhereMacro_PostFrame(void) {
     if (gPlayState == nullptr) {
         return;
     }
-    // (1) Service a queued back-step here -- the same safe point F5/F7 load at. Restore the snapshot, rewind
+    // (1) Invalidate the ring across a scene change. A macro that walks through a loading zone would otherwise
+    //     leave both sides of the transition in one ring, and a back-step across it would restore a
+    //     pre-transition heap into the new scene -- the states cover the heaps, not the scene resources.
+    //     Done before the back-step below so a queued rewind can't target a frame from the old scene.
+    if (sRingActive && sRingSceneNum != gPlayState->sceneNum) {
+        if (sRingHasAny) {
+            SPDLOG_INFO("[Macro] Scene changed ({} -> {}) mid-playback; rewind ring cleared", sRingSceneNum,
+                        gPlayState->sceneNum);
+        }
+        RingClear(); // also drops any pending back-step
+        sRingSceneNum = gPlayState->sceneNum;
+    }
+    // (2) Service a queued back-step here -- the same safe point F5/F7 load at. Restore the snapshot, rewind
     //     sPlayIndex, and queue a single step so the next tick re-renders the exact target frame.
     if (sRewindPending) {
         sRewindPending = false;
-        if (RingHas(sRewindRestoreIdx)) {
-            SaveStates::QuietLoad(RingSlot(sRewindRestoreIdx));
+        // Only rewind the bookkeeping if the restore actually landed: QuietLoad can refuse (e.g. the state's
+        // scene no longer matches), and moving sPlayIndex without the matching heap would desync the replay.
+        if (RingHas(sRewindRestoreIdx) && SaveStates::QuietLoad(RingSlot(sRewindRestoreIdx))) {
             sPlayIndex = sRewindRestoreIdx;
             sStepPaused = true;
             sStepFwdPending += 1;
         }
     }
-    // (2) Capture the ring while playing and advancing into a new frame (skip re-captures while paused/rewound).
+    // (3) Capture the ring while playing and advancing into a new frame (skip re-captures while paused/rewound).
     if (sRingActive && sState == MacroState::Playing && sPhase == Phase::Active) {
         if (!sRingHasAny || sPlayIndex > sRingLatest) {
-            SaveStates::QuietSave(RingSlot(sPlayIndex));
-            sRingLatest = sPlayIndex;
-            sRingHasAny = true;
+            // Only mark the frame captured if the save actually landed (it can fail under memory pressure --
+            // the ring is ~20 x 7.5 MB); otherwise back-stepping would target a hole.
+            if (SaveStates::QuietSave(RingSlot(sPlayIndex))) {
+                sRingLatest = sPlayIndex;
+                sRingHasAny = true;
+            }
         }
     }
 }

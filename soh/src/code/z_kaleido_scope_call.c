@@ -65,7 +65,9 @@ void KaleidoScopeCall_Update(PlayState* play) {
 
     if ((pauseCtx->state != 0) || (pauseCtx->debugState != 0)) {
         if (pauseCtx->state == 1) {
-            if (ShrinkWindow_GetCurrentVal() == 0) {
+            // VB_KALEIDO_PAUSE_OPEN: held false by the "Pause Lag Window" enhancement to freeze the pause-open
+            // here (letterbox closed, menu not yet visible) for extra frames, simulating console/VC pause lag.
+            if (ShrinkWindow_GetCurrentVal() == 0 && GameInteractor_Should(VB_KALEIDO_PAUSE_OPEN, true)) {
                 HREG(80) = 7;
                 HREG(82) = 3;
                 R_PAUSE_MENU_MODE = 1;

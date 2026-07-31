@@ -49,6 +49,17 @@ extern "C" CamColChk D_8015CE58;
 //Gameover
 extern "C" uint16_t gGameOverTimer;
 
+// z_play.c scene-transition wipe + vis globals (file scope, outside the heap). Without these a load
+// during -- or of -- a mid-wipe frame leaves gTrnsnUnkState desynced from the restored PlayState: a stuck
+// flag == 3 makes Play_Draw skip the world draw entirely (black/unloaded-looking room) until the next real
+// scene load. sTrnsnUnk's internal buffers are system-arena allocations inside the snapshotted heap, so
+// restoring the struct + flag together is coherent in both directions.
+extern "C" TransitionUnk sTrnsnUnk;
+extern "C" s32 gTrnsnUnkState;
+extern "C" VisMono gPlayVisMono;
+extern "C" Color_RGBA8_u32 gVisMonoColor;
+extern "C" s16 sTransitionFillTimer;
+
 //One Point Demo
 extern "C" uint32_t sPrevFrameCs1100;
 extern "C" CutsceneCameraPoint D_8012013C[14];

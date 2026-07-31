@@ -80,6 +80,9 @@ std::shared_ptr<InputViewerSettingsWindow> mInputViewerSettings;
 std::shared_ptr<CosmeticsEditorWindow> mCosmeticsEditorWindow;
 std::shared_ptr<ActorViewerWindow> mActorViewerWindow;
 std::shared_ptr<ColViewerWindow> mColViewerWindow;
+std::shared_ptr<ClipLabWindow> mClipLabWindow;
+std::shared_ptr<GroundClipWindow> mGroundClipWindow;
+std::shared_ptr<SaveAnywhereNoteWindow> mSaveAnywhereNoteWindow;
 std::shared_ptr<SaveEditorWindow> mSaveEditorWindow;
 std::shared_ptr<HookDebuggerWindow> mHookDebuggerWindow;
 std::shared_ptr<DLViewerWindow> mDLViewerWindow;
@@ -157,6 +160,15 @@ void SetupGuiElements() {
     mColViewerWindow =
         std::make_shared<ColViewerWindow>(CVAR_WINDOW("CollisionViewer"), "Collision Viewer", ImVec2(520, 600));
     gui->AddGuiWindow(mColViewerWindow);
+    mClipLabWindow = std::make_shared<ClipLabWindow>(CVAR_WINDOW("ClipLab"), "Clip Lab", ImVec2(560, 720));
+    gui->AddGuiWindow(mClipLabWindow);
+    // Raised automatically by SohSaveAnywhere::Load() when the loaded spot carries a note.
+    mSaveAnywhereNoteWindow =
+        std::make_shared<SaveAnywhereNoteWindow>(CVAR_WINDOW("SaveAnywhereNote"), "Save Spot Note", ImVec2(420, 200));
+    gui->AddGuiWindow(mSaveAnywhereNoteWindow);
+    mGroundClipWindow =
+        std::make_shared<GroundClipWindow>(CVAR_WINDOW("GroundClip"), "Ground Clip Finder", ImVec2(520, 640));
+    gui->AddGuiWindow(mGroundClipWindow);
     mSaveEditorWindow = std::make_shared<SaveEditorWindow>(CVAR_WINDOW("SaveEditor"), "Save Editor", ImVec2(520, 600));
     gui->AddGuiWindow(mSaveEditorWindow);
     mHookDebuggerWindow =
@@ -225,6 +237,9 @@ void Destroy() {
     mSaveEditorWindow = nullptr;
     mHookDebuggerWindow = nullptr;
     mColViewerWindow = nullptr;
+    mClipLabWindow = nullptr;
+    mGroundClipWindow = nullptr;
+    mSaveAnywhereNoteWindow = nullptr;
     mActorViewerWindow = nullptr;
     mCosmeticsEditorWindow = nullptr;
     mModMenuWindow = nullptr;

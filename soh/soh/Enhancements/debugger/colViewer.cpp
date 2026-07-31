@@ -66,6 +66,10 @@ void ColViewerWindow::DrawElement() {
     CVarCombobox("Col Check", CVAR_DEVELOPER_TOOLS("ColViewer.ColCheck"), ColRenderSettingNames, comboOpt);
     CVarCombobox("Waterbox", CVAR_DEVELOPER_TOOLS("ColViewer.Waterbox"), ColRenderSettingNames, comboOpt);
     CVarCombobox("Scarecrow Spawn", CVAR_DEVELOPER_TOOLS("ColViewer.ScarecrowSpawn"), ColRenderSettingNames, comboOpt);
+    CVarCombobox("Load Planes", CVAR_DEVELOPER_TOOLS("ColViewer.LoadPlanes"), ColRenderSettingNames,
+                 comboOpt.Tooltip("Draws the invisible room loading zones (En_Holl) as full 3D trigger volumes -- "
+                                  "boxes for horizontal fog-door transitions, cylinders for vertical ones -- that "
+                                  "swap which room loads as you enter them."));
 
     CVarCheckbox("Apply as decal", CVAR_DEVELOPER_TOOLS("ColViewer.Decal"),
                  checkOpt.DefaultValue(true).Tooltip(
@@ -138,6 +142,9 @@ void ColViewerWindow::DrawElement() {
             scarecrow_col =
                 VecFromRGBA8(CVarGetColor(CVAR_DEVELOPER_TOOLS("ColViewer.ColorScarecrow"), { 255, 128, 0, 200 }));
         }
+        // No cached ImVec4 needed: DrawLoadPlanes re-reads the picked "<name>.Value" cvar each frame.
+        CVarColorPicker("Load Planes", CVAR_DEVELOPER_TOOLS("ColViewer.ColorLoadPlanes"), { 255, 128, 0, 255 }, false,
+                        ColorPickerResetButton | ColorPickerRandomButton, THEME_COLOR);
 
         ImGui::TreePop();
     } else {
@@ -733,6 +740,86 @@ void DrawWaterboxList() {
     }
 }
 
+// Draws an axis-aligned box (in the current model space) spanning x:[-hw,hw], y:[ymin,ymax], z:[-depth,depth].
+void DrawLoadBox(std::vector<Gfx>& dl, f32 hw, f32 ymin, f32 ymax, f32 depth) {
+    Vec3f v[8] = {
+        { -hw, ymin, -depth }, { hw, ymin, -depth }, { hw, ymax, -depth }, { -hw, ymax, -depth },
+        { -hw, ymin, depth },  { hw, ymin, depth },  { hw, ymax, depth },  { -hw, ymax, depth },
+    };
+    // Wound so the face normals point OUT of the box (like DrawWaterbox); inward winding gets back-face
+    // culled in the "Shaded" setting (G_CULL_BACK), rendering the box inside-out.
+    DrawQuad(dl, v[3], v[2], v[1], v[0]); // -z face
+    DrawQuad(dl, v[6], v[7], v[4], v[5]); // +z face
+    DrawQuad(dl, v[0], v[1], v[5], v[4]); // bottom
+    DrawQuad(dl, v[7], v[6], v[2], v[3]); // top
+    DrawQuad(dl, v[7], v[3], v[0], v[4]); // -x face
+    DrawQuad(dl, v[2], v[6], v[5], v[1]); // +x face
+}
+
+// Draws the invisible room loading zones (En_Holl actors). Crossing one swaps which room is loaded -- i.e. the
+// thing that pulls the next room's textures/objects in. These are 3D TRIGGER VOLUMES, not flat planes: the
+// "horizontal" fog-door types are boxes (a wall perpendicular to the actor's facing, with a forward/backward
+// trigger DEPTH); the "vertical" transition types are cylinders. We draw the full volume so the whole zone is
+// covered. (params >> 6) & 7 selects the type.
+void DrawLoadPlanes() {
+    ColRenderSetting setting =
+        (ColRenderSetting)CVarGetInteger(CVAR_DEVELOPER_TOOLS("ColViewer.LoadPlanes"), COLVIEW_DISABLED);
+    if (setting == ColRenderDisabled || !CVarGetInteger(CVAR_DEVELOPER_TOOLS("ColViewer.Enabled"), 0)) {
+        return;
+    }
+
+    std::vector<Gfx>& dl = (setting == ColRenderTransparent) ? xluDl : opaDl;
+    InitGfx(dl, setting);
+    dl.push_back(gsSPMatrix(&gMtxClear, G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_NOPUSH));
+
+    Color_RGBA8 color = CVarGetColor(CVAR_DEVELOPER_TOOLS("ColViewer.ColorLoadPlanes.Value"), { 255, 128, 0, 255 });
+    dl.push_back(gsDPSetPrimColor(0, 0, color.r, color.g, color.b, 255));
+
+    for (Actor* actor = gPlayState->actorCtx.actorLists[ACTORCAT_DOOR].head; actor != nullptr;
+         actor = actor->next) {
+        if (actor->id != ACTOR_EN_HOLL) {
+            continue;
+        }
+        s32 action = (actor->params >> 6) & 7;
+
+        if (action == 1 || action == 2 || action == 5) {
+            // Vertical transition: a cylinder centered on the actor (axis up). Type 1 is the big R500/Y+-700
+            // zone; types 2/5 are R120/Y+-200. Reuse the unit cylinder model (128-tall, base at y=0).
+            f32 radius = (action == 1) ? 500.0f : 120.0f;
+            f32 halfHeight = (action == 1) ? 700.0f : 200.0f;
+            MtxF mt, ms, dest;
+            SkinMatrix_SetTranslate(&mt, actor->world.pos.x, actor->world.pos.y - halfHeight, actor->world.pos.z);
+            SkinMatrix_SetScale(&ms, radius / 128.0f, (halfHeight * 2.0f) / 128.0f, radius / 128.0f);
+            SkinMatrix_MtxFMtxFMult(&mt, &ms, &dest);
+            Mtx m;
+            guMtxF2L(dest.mf, &m);
+            mtxDl.push_back(m);
+            dl.push_back(gsSPMatrix(&mtxDl.back(), G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_PUSH));
+            dl.push_back(gsSPDisplayList(cylinderGfx.data()));
+            dl.push_back(gsSPPopMatrix(G_MTX_MODELVIEW));
+            continue;
+        }
+
+        // Horizontal types: a box, oriented by the actor's facing. halfWidth is +-100 (types 0/6) or +-200
+        // (types 3/4); the trigger DEPTH is +-200 for the standard fog door (type 0) and +-100 otherwise --
+        // except in the Spirit Temple, where En_Holl's sHorizTriggerDists halves the type-0 depth to +-100.
+        f32 halfWidth = (action == 0 || action == 6) ? 100.0f : 200.0f;
+        f32 depth = (action == 0 && gPlayState->sceneNum != SCENE_SPIRIT_TEMPLE) ? 200.0f : 100.0f;
+
+        MtxF mf;
+        SkinMatrix_SetTranslateRotateYXZScale(&mf, 1.0f, 1.0f, 1.0f, 0, actor->shape.rot.y, 0, actor->world.pos.x,
+                                              actor->world.pos.y, actor->world.pos.z);
+        Mtx m;
+        guMtxF2L(mf.mf, &m);
+        mtxDl.push_back(m);
+        dl.push_back(gsSPMatrix(&mtxDl.back(), G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_PUSH));
+
+        DrawLoadBox(dl, halfWidth, -50.0f /* PLANE_Y_MIN */, 200.0f /* PLANE_Y_MAX */, depth);
+
+        dl.push_back(gsSPPopMatrix(G_MTX_MODELVIEW));
+    }
+}
+
 // Resets a vector for the next frame and returns the capacity
 template <typename T> size_t ResetVector(T& vec) {
     size_t oldSize = vec.size();
@@ -757,6 +844,7 @@ extern "C" void DrawColViewer() {
     DrawScarecrowSpawns();
     DrawColCheckCollision();
     DrawWaterboxList();
+    DrawLoadPlanes();
 
     // Check if we used up more space than we reserved. If so, redo the drawing with our new sizes.
     // This is because we resized the vectors while drawing, invalidating pointers to them.
@@ -769,8 +857,10 @@ extern "C" void DrawColViewer() {
 
         DrawSceneCollision();
         DrawBgActorCollision();
+        DrawScarecrowSpawns();
         DrawColCheckCollision();
         DrawWaterboxList();
+        DrawLoadPlanes();
     }
 
     if ((vtxDl.size() > vtxDlCapacity) || (mtxDl.size() > mtxDlCapacity)) {

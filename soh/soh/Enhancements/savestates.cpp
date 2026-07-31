@@ -3,9 +3,12 @@
 #include <soh/GameVersions.h>
 
 #include <spdlog/spdlog.h>
+#include <mutex> // std::unique_lock over the audio mutex during the heap copies
+#include <vector>
 
 #include <soh/OTRGlobals.h>
 #include <soh/OTRAudio.h>
+#include <soh/ActorDB.h>
 
 #include "z64.h"
 #include "z64save.h"
@@ -19,6 +22,8 @@
 #include "../../src/overlays/actors/ovl_En_Fr/z_en_fr.h"
 
 #include <libultraship/libultraship.h>
+#include <libultraship/bridge.h>
+#include "soh/cvar_prefixes.h"
 
 extern "C" PlayState* gPlayState;
 
@@ -176,15 +181,6 @@ typedef struct SaveStateInfo {
     void* sBossGanonCape_copy;
     GanondorfEffect sBossGanonEffectBuf_copy[200];
 
-    // z_boss_ganon
-    uint32_t sBossGanonSeed1;
-    uint32_t sBossGanonSeed2;
-    uint32_t sBossGanonSeed3;
-    void* sBossGanonGanondorf;
-    void* sBossGanonZelda;
-    void* sBossGanonCape;
-    GanondorfEffect sBossGanonEffectBuf[200];
-
     // z_boss_ganon2
     Vec3f D_8090EB20_copy;
     int8_t D_80910638_copy;
@@ -337,21 +333,47 @@ typedef struct SaveStateInfo {
     u8 transiActorCount;
     s16 transiActorIds[256];
 
+    // Scene this snapshot was taken in. A state only restores the system+audio heaps; scene/room data lives in
+    // the resource cache OUTSIDE that snapshot, so restoring into a different scene leaves heap pointers aimed
+    // at resources the current scene never loaded. Checked on load to refuse that mismatch outright.
+    int32_t sceneNumCopy;
+
+    // Per-actor-overlay "numLoaded" instance counters. These live in the ActorDB (outside the heap), so a heap
+    // restore leaves them desynced from the restored actors -> they leak on each load until the
+    // `numLoaded < 255` assert in Actor_Spawn trips. Snapshot + restore them to keep them in sync.
+    std::vector<s32> actorNumLoadedCopy;
+
+    // Scene-transition wipe + vis globals (z_play.c file scope, outside the heap). A stale gTrnsnUnkState
+    // makes Play_Draw skip the world draw (black room) after loading during/of a scene-change wipe.
+    TransitionUnk sTrnsnUnkCopy;
+    s32 gTrnsnUnkStateCopy;
+    VisMono gPlayVisMonoCopy;
+    Color_RGBA8_u32 gVisMonoColorCopy;
+    s16 sTransitionFillTimerCopy;
+
 } SaveStateInfo;
 
 class SaveState {
     friend class SaveStateMgr;
 
   public:
-    SaveState(std::shared_ptr<SaveStateMgr> mgr, unsigned int slot);
+    // No back-pointer to the owning SaveStateMgr: the manager owns these by shared_ptr, so a strong ref back
+    // would form a cycle and keep the manager (and every ~7.5 MB state, incl. the macro rewind ring) alive
+    // forever.
+    explicit SaveState(unsigned int slot);
 
   private:
     unsigned int slot;
-    std::shared_ptr<SaveStateMgr> saveStateMgr;
     std::shared_ptr<SaveStateInfo> info;
 
-    void Save(void);
-    void Load(void);
+    // False if the snapshot/restore was refused (engine heaps not allocated, or -- for Load -- the state
+    // belongs to a different scene); nothing was copied.
+    bool Save(void);
+    bool Load(void);
+    // Whether this state can legally be restored into the live scene. Load() enforces it; SaveStateMgr checks
+    // it separately so the user-facing path can say *why* a load was refused without the tooling paths
+    // (QuietLoad) toasting anything.
+    bool SceneMatches(void) const;
     void BackupSeqScriptState(void);
     void LoadSeqScriptState(void);
     void BackupCameraData(void);
@@ -366,20 +388,21 @@ class SaveState {
 
     void SaveHeapRoots(void);
     void LoadHeapRoots(void);
-
-    SaveStateInfo* GetSaveStateInfo(void);
 };
 
-SaveStateMgr::SaveStateMgr() {
-    this->SetCurrentSlot(0);
+SaveStateMgr::SaveStateMgr() : currentSlot(0) {
+    // Assigned directly rather than via SetCurrentSlot: we're constructed deep inside the OTRGlobals ctor, well
+    // before the window/GUI exists, and SetCurrentSlot posts an overlay notification.
 }
 SaveStateMgr::~SaveStateMgr() {
     this->states.clear();
 }
 
-SaveState::SaveState(std::shared_ptr<SaveStateMgr> mgr, unsigned int slot)
-    : slot(slot), saveStateMgr(mgr), info(nullptr) {
-    this->info = std::make_shared<SaveStateInfo>();
+// `new SaveStateInfo` (default-init), not make_shared (value-init): value-init would zero all ~7.5 MB of heap
+// arrays that Save() immediately memcpy's over -- ~150 MB of pointless memset across a full rewind ring. Safe
+// because a state only ever enters SaveStateMgr::states after a successful Save() wrote every field Load()
+// reads; SaveToSlot erases the entry otherwise.
+SaveState::SaveState(unsigned int slot) : slot(slot), info(new SaveStateInfo) {
 }
 
 void SaveState::BackupSeqScriptState(void) {
@@ -718,6 +741,12 @@ void SaveState::SaveMiscCodeData(void) {
     info->gTimeIncrement_copy = gTimeIncrement;
     info->sLoadedMarkDataTableCopy = sLoadedMarkDataTable;
 
+    info->sTrnsnUnkCopy = sTrnsnUnk;
+    info->gTrnsnUnkStateCopy = gTrnsnUnkState;
+    info->gPlayVisMonoCopy = gPlayVisMono;
+    info->gVisMonoColorCopy = gVisMonoColor;
+    info->sTransitionFillTimerCopy = sTransitionFillTimer;
+
     info->sPlayerInitialPosX_copy = sPlayerInitialPosX;
     info->sPlayerInitialPosZ_copy = sPlayerInitialPosZ;
     info->sPlayerInitialDirection_copy = sPlayerInitialDirection;
@@ -777,6 +806,12 @@ void SaveState::LoadMiscCodeData(void) {
     gTimeIncrement = info->gTimeIncrement_copy;
     sLoadedMarkDataTable = info->sLoadedMarkDataTableCopy;
 
+    sTrnsnUnk = info->sTrnsnUnkCopy;
+    gTrnsnUnkState = info->gTrnsnUnkStateCopy;
+    gPlayVisMono = info->gPlayVisMonoCopy;
+    gVisMonoColor = info->gVisMonoColorCopy;
+    sTransitionFillTimer = info->sTransitionFillTimerCopy;
+
     sPlayerInitialPosX = info->sPlayerInitialPosX_copy;
     sPlayerInitialPosZ = info->sPlayerInitialPosZ_copy;
     sPlayerInitialDirection = info->sPlayerInitialDirection_copy;
@@ -832,6 +867,18 @@ void SaveState::LoadMiscCodeData(void) {
     sOcarinaSongBitFlags = info->sOcarinaSongBitFlags_copy;
 }
 
+bool SaveState::SceneMatches(void) const {
+    return gPlayState != nullptr && info->sceneNumCopy == gPlayState->sceneNum;
+}
+
+// Whether a cross-scene restore should be refused outright. Off by default: only the game heaps are
+// snapshotted, so restoring another scene's heap leaves pointers aimed at resources the current scene never
+// loaded -- it may work, glitch, or crash. That's a legitimate thing to want to poke at deliberately, so the
+// refusal is opt-in (Enhancements -> Cheats -> Save States) and a cross-scene load just warns otherwise.
+bool BlockCrossSceneLoads(void) {
+    return CVarGetInteger(CVAR_CHEAT("SaveStateBlockCrossScene"), 0) != 0;
+}
+
 void SaveState::SaveHeapRoots(void) {
     info->gGameStatePtr = gGameState;
     info->gPlayStatePtr = gPlayState;
@@ -844,11 +891,22 @@ void SaveState::SaveHeapRoots(void) {
     info->sZeldaArenaHead = sZeldaArena.head;
     info->sZeldaArenaStart = sZeldaArena.start;
     info->rngSeed = Rand_GetSeed();
+    info->sceneNumCopy = gPlayState != nullptr ? gPlayState->sceneNum : -1;
     info->transiActorCount = 0;
     if (gPlayState != nullptr && gPlayState->transiActorCtx.list != nullptr) {
+        // numActors is u8, so it always fits transiActorIds[256] -- no clamp needed.
         info->transiActorCount = gPlayState->transiActorCtx.numActors;
         for (u32 i = 0; i < info->transiActorCount; i++) {
             info->transiActorIds[i] = gPlayState->transiActorCtx.list[i].id;
+        }
+    }
+
+    // Snapshot per-actor-overlay instance counters (they live in the ActorDB, not the heap).
+    if (ActorDB::Instance != nullptr) {
+        int count = ActorDB::Instance->GetEntryCount();
+        info->actorNumLoadedCopy.resize(count);
+        for (int i = 0; i < count; i++) {
+            info->actorNumLoadedCopy[i] = ActorDB::Instance->RetrieveEntry(i).entry.numLoaded;
         }
     }
 }
@@ -866,10 +924,23 @@ void SaveState::LoadHeapRoots(void) {
     sZeldaArena.start = info->sZeldaArenaStart;
     Rand_Seed(info->rngSeed);
 
-    if (gPlayState != nullptr && gPlayState->transiActorCtx.list != nullptr &&
-        gPlayState->transiActorCtx.numActors == info->transiActorCount) {
+    // The transition-actor LIST lives in the scene-resource cache outside the snapshotted heap, so the heap
+    // memcpy doesn't bring its ids back -- restore them from the side-table. (gPlayState and its counts were
+    // just restored from this same snapshot, so by construction they match the saved ids.)
+    if (gPlayState != nullptr && gPlayState->transiActorCtx.list != nullptr) {
         for (u32 i = 0; i < info->transiActorCount; i++) {
             gPlayState->transiActorCtx.list[i].id = info->transiActorIds[i];
+        }
+        SPDLOG_TRACE("[SaveState] Restored {} transition-actor id(s)", info->transiActorCount);
+    }
+
+    // Restore the per-actor-overlay instance counters so they match the restored heap. Without this each load
+    // leaks counts (the live actors get overwritten without a delete) until numLoaded hits the 255 assert.
+    if (ActorDB::Instance != nullptr && !info->actorNumLoadedCopy.empty()) {
+        int count = ActorDB::Instance->GetEntryCount();
+        int saved = (int)info->actorNumLoadedCopy.size();
+        for (int i = 0; i < count && i < saved; i++) {
+            ActorDB::Instance->RetrieveEntry(i).entry.numLoaded = info->actorNumLoadedCopy[i];
         }
     }
 }
@@ -878,9 +949,27 @@ extern "C" void ProcessSaveStateRequests(void) {
     OTRGlobals::Instance->gSaveStateMgr->ProcessSaveStateRequests();
 }
 
+// Game-overlay toasts allocate (string build + map insert), so under the very OOM these paths report they can
+// throw again; swallow that so the exception can't escape through our extern "C" callers (graph.c) -> terminate.
+// The chain is also null-checked link by link: these run as early as save-state construction during OTRGlobals
+// setup, where the window/GUI may not exist yet -- and a null deref is not something catch(...) would stop.
+template <typename... Args> static void TryNotify(float duration, const char* fmt, Args... args) {
+    try {
+        auto ctx = Ship::Context::GetInstance();
+        if (ctx == nullptr || ctx->GetWindow() == nullptr || ctx->GetWindow()->GetGui() == nullptr) {
+            return;
+        }
+        auto overlay = ctx->GetWindow()->GetGui()->GetGameOverlay();
+        if (overlay == nullptr) {
+            return;
+        }
+        overlay->TextDrawNotification(duration, true, fmt, args...);
+    } catch (...) {
+    }
+}
+
 void SaveStateMgr::SetCurrentSlot(unsigned int slot) {
-    Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(1.0f, true,
-                                                                                                "slot %u set", slot);
+    TryNotify(1.0f, "slot %u set", slot);
     this->currentSlot = slot;
 }
 
@@ -894,23 +983,33 @@ void SaveStateMgr::ProcessSaveStateRequests(void) {
 
         switch (request.type) {
             case RequestType::SAVE:
-                if (!this->states.contains(request.slot)) {
-                    this->states[request.slot] =
-                        std::make_shared<SaveState>(OTRGlobals::Instance->gSaveStateMgr, request.slot);
-                }
-                this->states[request.slot]->Save();
-                Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(
-                    1.0f, true, "saved state %u", request.slot);
-                break;
-            case RequestType::LOAD:
-                if (this->states.contains(request.slot)) {
-                    this->states[request.slot]->Load();
-                    Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(
-                        1.0f, true, "loaded state %u", request.slot);
+                // The success/failure toasts live OUT here: a toast that throws under OOM must not be able to
+                // unwind into SaveToSlot's catch and erase a state that was in fact saved successfully.
+                if (SaveToSlot(request.slot)) {
+                    SPDLOG_INFO("[SaveState] Saved state to slot {} (scene {})", request.slot,
+                                gPlayState != nullptr ? gPlayState->sceneNum : -1);
+                    TryNotify(1.0f, "saved state %u", request.slot);
                 } else {
-                    SPDLOG_ERROR("Invalid SaveState slot: {}", request.slot);
+                    TryNotify(3.0f, "save state %u failed (out of memory?)", request.slot);
                 }
                 break;
+            case RequestType::LOAD: {
+                auto it = this->states.find(request.slot);
+                if (it == this->states.end()) {
+                    SPDLOG_ERROR("[SaveState] Load failed: slot {} is empty", request.slot);
+                    TryNotify(1.0f, "state slot %u empty", request.slot);
+                } else if (it->second->Load()) {
+                    SPDLOG_INFO("[SaveState] Loaded state from slot {}", request.slot);
+                    TryNotify(1.0f, "loaded state %u", request.slot);
+                } else if (!it->second->SceneMatches()) {
+                    // Only reachable with the cross-scene block turned on; say so, since otherwise "refused"
+                    // looks like a malfunction rather than the setting doing its job.
+                    TryNotify(3.0f, "state %u is from another scene (blocked in settings)", request.slot);
+                } else {
+                    TryNotify(3.0f, "load state %u failed", request.slot);
+                }
+                break;
+            }
                 [[unlikely]] default
                     : SPDLOG_ERROR("Invalid SaveState request type: Unknown ({})", static_cast<int>(request.type));
                 break;
@@ -919,23 +1018,52 @@ void SaveStateMgr::ProcessSaveStateRequests(void) {
     }
 }
 
-void SaveStateMgr::QuietSave(unsigned int slot) {
-    if (gPlayState == nullptr) {
-        return;
+bool SaveStateMgr::SaveToSlot(unsigned int slot) {
+    bool inserted = false;
+    try {
+        auto it = this->states.find(slot);
+        if (it == this->states.end()) {
+            // Construct (allocates ~7.5 MB) BEFORE inserting, so an OOM throw can't leave a null map entry.
+            auto state = std::make_shared<SaveState>(slot);
+            it = this->states.emplace(slot, std::move(state)).first;
+            inserted = true;
+        }
+        if (it->second->Save()) {
+            return true;
+        }
+        // Save() refused before touching the snapshot (heaps not up). A reused entry still holds its old,
+        // valid snapshot -- keep it; only drop a freshly-inserted (uninitialized) entry.
+        if (inserted) {
+            this->states.erase(slot);
+        }
+        return false;
+    } catch (const std::exception& e) {
+        SPDLOG_ERROR("[SaveState] Save to slot {} failed: {}", slot, e.what());
+        // A throw can land mid-snapshot, leaving even a reused entry part-overwritten -- erase so a later
+        // load can't restore a corrupt mix.
+        this->states.erase(slot);
+        return false;
     }
-    if (!this->states.contains(slot)) {
-        this->states[slot] = std::make_shared<SaveState>(OTRGlobals::Instance->gSaveStateMgr, slot);
-    }
-    this->states[slot]->Save();
 }
 
-void SaveStateMgr::QuietLoad(unsigned int slot) {
+bool SaveStateMgr::QuietSave(unsigned int slot) {
     if (gPlayState == nullptr) {
-        return;
+        return false;
     }
-    if (this->states.contains(slot)) {
-        this->states[slot]->Load();
+    return SaveToSlot(slot);
+}
+
+bool SaveStateMgr::QuietLoad(unsigned int slot) {
+    if (gPlayState == nullptr) {
+        return false;
     }
+    auto it = this->states.find(slot);
+    if (it == this->states.end()) {
+        SPDLOG_TRACE("[SaveState] QuietLoad slot {} skipped (no state)", slot);
+        return false;
+    }
+    SPDLOG_TRACE("[SaveState] QuietLoad slot {}", slot);
+    return it->second->Load();
 }
 
 bool SaveStateMgr::HasState(unsigned int slot) {
@@ -947,15 +1075,13 @@ void SaveStateMgr::EraseState(unsigned int slot) {
 }
 
 namespace SaveStates {
-void QuietSave(unsigned int slot) {
-    if (OTRGlobals::Instance != nullptr && OTRGlobals::Instance->gSaveStateMgr != nullptr) {
-        OTRGlobals::Instance->gSaveStateMgr->QuietSave(slot);
-    }
+bool QuietSave(unsigned int slot) {
+    return OTRGlobals::Instance != nullptr && OTRGlobals::Instance->gSaveStateMgr != nullptr &&
+           OTRGlobals::Instance->gSaveStateMgr->QuietSave(slot);
 }
-void QuietLoad(unsigned int slot) {
-    if (OTRGlobals::Instance != nullptr && OTRGlobals::Instance->gSaveStateMgr != nullptr) {
-        OTRGlobals::Instance->gSaveStateMgr->QuietLoad(slot);
-    }
+bool QuietLoad(unsigned int slot) {
+    return OTRGlobals::Instance != nullptr && OTRGlobals::Instance->gSaveStateMgr != nullptr &&
+           OTRGlobals::Instance->gSaveStateMgr->QuietLoad(slot);
 }
 bool Has(unsigned int slot) {
     return OTRGlobals::Instance != nullptr && OTRGlobals::Instance->gSaveStateMgr != nullptr &&
@@ -971,8 +1097,7 @@ void Erase(unsigned int slot) {
 SaveStateReturn SaveStateMgr::AddRequest(const SaveStateRequest request) {
     if (gPlayState == nullptr) {
         SPDLOG_ERROR("[SOH] Can not save or load a state outside of \"GamePlay\"");
-        Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(
-            1.0f, true, "states not available here", request.slot);
+        TryNotify(1.0f, "states not available here");
         return SaveStateReturn::FAIL_WRONG_GAMESTATE;
     }
 
@@ -986,8 +1111,7 @@ SaveStateReturn SaveStateMgr::AddRequest(const SaveStateRequest request) {
                 return SaveStateReturn::SUCCESS;
             } else {
                 SPDLOG_ERROR("Invalid SaveState slot: {}", request.slot);
-                Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(
-                    1.0f, true, "state slot %u empty", request.slot);
+                TryNotify(1.0f, "state slot %u empty", request.slot);
                 return SaveStateReturn::FAIL_INVALID_SLOT;
             }
             [[unlikely]] default
@@ -996,7 +1120,13 @@ SaveStateReturn SaveStateMgr::AddRequest(const SaveStateRequest request) {
     }
 }
 
-void SaveState::Save(void) {
+bool SaveState::Save(void) {
+    if (gSystemHeap == nullptr || gAudioHeap == nullptr || gGameInfo == nullptr) {
+        SPDLOG_ERROR("[SaveState] Save slot {} aborted: heaps/gameInfo not allocated (sys={} audio={} info={})", slot,
+                     (void*)gSystemHeap, (void*)gAudioHeap, (void*)gGameInfo);
+        return false;
+    }
+    SPDLOG_TRACE("[SaveState] Save slot {} (scene {})", slot, gPlayState != nullptr ? gPlayState->sceneNum : -1);
     std::unique_lock<std::mutex> Lock(audio.mutex);
     memcpy(&info->sysHeapCopy, gSystemHeap, SYSTEM_HEAP_SIZE /* sizeof(gSystemHeap) */);
     memcpy(&info->audioHeapCopy, gAudioHeap, AUDIO_HEAP_SIZE /* sizeof(gAudioContext) */);
@@ -1030,9 +1160,35 @@ void SaveState::Save(void) {
     SaveOverlayStaticData();
     SaveMiscCodeData();
     SaveHeapRoots();
+    return true;
 }
 
-void SaveState::Load(void) {
+bool SaveState::Load(void) {
+    if (gSystemHeap == nullptr || gAudioHeap == nullptr || gGameInfo == nullptr) {
+        SPDLOG_ERROR("[SaveState] Load slot {} aborted: heaps/gameInfo not allocated (sys={} audio={} info={})", slot,
+                     (void*)gSystemHeap, (void*)gAudioHeap, (void*)gGameInfo);
+        return false;
+    }
+    if (gPlayState == nullptr) {
+        SPDLOG_ERROR("[SaveState] Load slot {} aborted: not in gameplay", slot);
+        return false;
+    }
+    // Cross-scene restore. Only the system + audio heaps are snapshotted; scene/room data, the
+    // transition-actor list and the actor overlays live in the resource cache outside them, so this leaves
+    // pointers aimed at resources the current scene never loaded -- the same class of fault behind the
+    // transition-actor and ActorDB numLoaded crashes. Allowed unless the user opts into blocking it, since
+    // reaching across scenes on purpose is a legitimate thing to experiment with; always logged either way.
+    if (!SceneMatches()) {
+        if (BlockCrossSceneLoads()) {
+            SPDLOG_ERROR("[SaveState] Load slot {} refused: state is from scene {}, current scene is {}", slot,
+                         info->sceneNumCopy, gPlayState->sceneNum);
+            return false;
+        }
+        SPDLOG_WARN("[SaveState] Load slot {} is cross-scene (state scene {}, current {}); heap pointers into "
+                    "scene resources may not be valid",
+                    slot, info->sceneNumCopy, gPlayState->sceneNum);
+    }
+    SPDLOG_TRACE("[SaveState] Load slot {}", slot);
     std::unique_lock<std::mutex> Lock(audio.mutex);
     memcpy(gSystemHeap, &info->sysHeapCopy, SYSTEM_HEAP_SIZE);
     memcpy(gAudioHeap, &info->audioHeapCopy, AUDIO_HEAP_SIZE);
@@ -1063,4 +1219,5 @@ void SaveState::Load(void) {
     LoadOnePointDemoData();
     LoadOverlayStaticData();
     LoadMiscCodeData();
+    return true;
 }

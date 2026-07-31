@@ -10,10 +10,13 @@
 
 #include <stdio.h>
 #include "SohMenu.h"
+#include "soh/Enhancements/SaveAnywhere.h"
 #include "soh/Enhancements/audio/AudioEditor.h"
 #include "soh/Enhancements/controls/InputViewer.h"
 #include "soh/Enhancements/cosmetics/CosmeticsEditor.h"
 #include "soh/Enhancements/debugger/actorViewer.h"
+#include "soh/Enhancements/debugger/clipLab.h"
+#include "soh/Enhancements/debugger/groundClip.h"
 #include "soh/Enhancements/debugger/colViewer.h"
 #include "soh/Enhancements/debugger/debugSaveEditor.h"
 #include "soh/Enhancements/debugger/hookDebugger.h"

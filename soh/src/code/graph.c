@@ -275,6 +275,8 @@ void Graph_TaskSet00(GraphicsContext* gfxCtx) {
 extern void SaveAnywhereMacro_ProcessFrame(void); // SOH [SaveAnywhere/Macro]
 extern int SaveAnywhereMacro_FrameStepShouldRun(void); // SOH [SaveAnywhere/Macro]
 extern void SaveAnywhereMacro_PostFrame(void); // SOH [SaveAnywhere/Macro]
+extern void ClipLab_PostFrame(void); // SOH [ClipLab]
+extern void GroundClip_PostFrame(void); // SOH [GroundClipFinder]
 
 void Graph_Update(GraphicsContext* gfxCtx, GameState* gameState) {
     u32 problem;
@@ -514,6 +516,8 @@ static void RunFrame() {
             runFrameContext.state = 1;
             ProcessSaveStateRequests();
             SaveAnywhereMacro_PostFrame(); // SOH [SaveAnywhere/Macro] frame-reverse ring capture / back-step
+            ClipLab_PostFrame(); // SOH [ClipLab] sweep/probe engines + savestate trial executor
+            GroundClip_PostFrame(); // SOH [GroundClipFinder] budgeted floor-residual scan
             return;
         nextFrame:;
         }

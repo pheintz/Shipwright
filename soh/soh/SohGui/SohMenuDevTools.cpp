@@ -56,6 +56,13 @@ void SohMenu::AddMenuDevTools() {
         .CVar("gDeveloperTools.NoClipBtn")
         .PreFunc([](WidgetInfo& info) { info.isHidden = !CVarGetInteger(CVAR_DEVELOPER_TOOLS("DebugEnabled"), 0); })
         .Options(BtnSelectorOptions().DefaultValue(BTN_L | BTN_DRIGHT));
+    AddWidget(path, "Hide Debug Camera Overlay", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_DEVELOPER_TOOLS("HideDebugCamOverlay"))
+        .PreFunc([](WidgetInfo& info) { info.isHidden = !CVarGetInteger(CVAR_DEVELOPER_TOOLS("DebugEnabled"), 0); })
+        .Options(CheckboxOptions().Tooltip(
+            "Hides the free-fly debug camera's on-screen overlay (the coordinate/setting text and the "
+            "look-at crosshair markers) for a clean view while flying around. The camera still works "
+            "normally; this only suppresses the drawn overlay."));
     AddWidget(path, "OoT Registry Editor", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_DEVELOPER_TOOLS("RegEditEnabled"))
         .PreFunc([](WidgetInfo& info) { info.isHidden = !CVarGetInteger(CVAR_DEVELOPER_TOOLS("DebugEnabled"), 0); })
@@ -237,14 +244,58 @@ void SohMenu::AddMenuDevTools() {
     AddWidget(path, "Save Anywhere", WIDGET_CUSTOM)
         .CustomFunction([](WidgetInfo& info) {
             static char nameBuf[64] = "";
+            static char newFolderBuf[64] = "";
+            static char renameBuf[64] = "";
+            static char noteBuf[SohSaveAnywhere::kMaxNoteLength + 1] = "";     // note for the next spot saved
+            static char editNoteBuf[SohSaveAnywhere::kMaxNoteLength + 1] = ""; // note editor for the selection
+            static std::string editNoteFor; // which spot editNoteBuf currently holds, so it reloads on reselect
             static std::string selectedFile;
+            static std::string saveFolder;      // folder new spots are written into ("" = root)
+            static std::string moveTarget;      // destination picked in the "Move to..." popup
+            static std::string folderCtxTarget; // folder the delete-folder popup acts on
+            static bool openFolderDeletePopup = false; // one-shot: the popup lives outside the list child
+            static bool deleteFolderContents = false;
             static std::vector<SohSaveAnywhere::SlotInfo> slots;
+            static std::vector<std::string> folders;
             static bool needsRefresh = true;
+
+            auto toast = [](const char* msg) {
+                Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(3.0f, true,
+                                                                                                           "%s", msg);
+            };
+            auto folderExists = [&](const std::string& f) {
+                for (const auto& known : folders) {
+                    if (known == f) {
+                        return true;
+                    }
+                }
+                return false;
+            };
 
             if (needsRefresh) {
                 slots = SohSaveAnywhere::List();
+                folders = SohSaveAnywhere::ListFolders();
                 needsRefresh = false;
+                // a folder deleted (or removed outside the game) must not stay the save destination
+                if (!saveFolder.empty() && !folderExists(saveFolder)) {
+                    saveFolder.clear();
+                }
             }
+
+            // Folder picker shared by the save row and the "Move to..." popup.
+            auto folderCombo = [&](const char* label, std::string& value) {
+                if (ImGui::BeginCombo(label, value.empty() ? "(root)" : value.c_str())) {
+                    if (ImGui::Selectable("(root)", value.empty())) {
+                        value.clear();
+                    }
+                    for (const auto& f : folders) {
+                        if (ImGui::Selectable(f.c_str(), value == f)) {
+                            value = f;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+            };
 
             const bool inGame = (gPlayState != nullptr);
 
@@ -259,15 +310,21 @@ void SohMenu::AddMenuDevTools() {
                 ImGui::Separator();
             }
 
-            // Save the current spot
+            // Save the current spot (into the folder chosen beside the name)
             ImGui::SetNextItemWidth(220.0f);
             ImGui::InputText("##SaveAnywhereName", nameBuf, sizeof(nameBuf));
             ImGui::SameLine();
+            ImGui::SetNextItemWidth(160.0f);
+            folderCombo("##SaveAnywhereFolder", saveFolder);
+            ImGui::SameLine();
             ImGui::BeginDisabled(!inGame || nameBuf[0] == '\0');
             if (ImGui::Button("Save Current Spot")) {
-                if (SohSaveAnywhere::Save(nameBuf)) {
+                if (SohSaveAnywhere::Save(nameBuf, saveFolder, noteBuf)) {
                     nameBuf[0] = '\0';
+                    noteBuf[0] = '\0';
                     needsRefresh = true;
+                } else {
+                    toast("failed to save spot");
                 }
             }
             ImGui::EndDisabled();
@@ -276,6 +333,31 @@ void SohMenu::AddMenuDevTools() {
                 ImGui::TextDisabled("(enter the game to save)");
             }
 
+            // Optional instructions stored with the spot; shown on screen every time it's loaded.
+            ImGui::SetNextItemWidth(400.0f);
+            ImGui::InputTextMultiline("##SaveAnywhereNote", noteBuf, sizeof(noteBuf), ImVec2(400.0f, 46.0f));
+            ImGui::SameLine();
+            ImGui::TextDisabled("Note (optional)\nshown on screen when loaded");
+
+            // New folder, created inside whatever the folder picker above points at (so nesting needs no typing).
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::InputText("##SaveAnywhereNewFolder", newFolderBuf, sizeof(newFolderBuf));
+            ImGui::SameLine();
+            ImGui::BeginDisabled(newFolderBuf[0] == '\0');
+            if (ImGui::Button("New Folder")) {
+                std::string full =
+                    saveFolder.empty() ? std::string(newFolderBuf) : saveFolder + "/" + newFolderBuf;
+                if (SohSaveAnywhere::CreateFolder(full)) {
+                    newFolderBuf[0] = '\0';
+                    needsRefresh = true;
+                } else {
+                    toast("failed to create folder");
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::TextDisabled("(created inside the folder picked above)");
+
             ImGui::Separator();
             ImGui::Text("Saved spots (%d):", (int)slots.size());
             ImGui::SameLine();
@@ -283,46 +365,476 @@ void SohMenu::AddMenuDevTools() {
                 needsRefresh = true;
             }
 
-            ImGui::BeginChild("##SaveAnywhereList", ImVec2(0.0f, 220.0f), true);
-            if (slots.empty()) {
-                ImGui::TextDisabled("(no saved spots yet)");
+            // Folder tree: every folder on disk (even empty ones) plus the spots it holds. Folders are real
+            // directories under save_anywhere/, so this mirrors what's in the file system.
+            struct FolderNode {
+                std::string name; // last path component, shown on the row
+                std::string path; // full folder path relative to save_anywhere
+                std::vector<FolderNode> children;
+                std::vector<const SohSaveAnywhere::SlotInfo*> slots;
+            };
+            FolderNode rootNode;
+            auto ensureFolder = [&](const std::string& folderPath) -> FolderNode* {
+                FolderNode* cur = &rootNode;
+                size_t start = 0;
+                while (start < folderPath.size()) {
+                    size_t slash = folderPath.find('/', start);
+                    std::string comp = folderPath.substr(
+                        start, slash == std::string::npos ? std::string::npos : slash - start);
+                    start = (slash == std::string::npos) ? folderPath.size() : slash + 1;
+                    if (comp.empty()) {
+                        continue;
+                    }
+                    FolderNode* next = nullptr;
+                    for (auto& c : cur->children) {
+                        if (c.name == comp) {
+                            next = &c;
+                            break;
+                        }
+                    }
+                    if (next == nullptr) {
+                        FolderNode add;
+                        add.name = comp;
+                        add.path = cur->path.empty() ? comp : cur->path + "/" + comp;
+                        cur->children.push_back(add);
+                        next = &cur->children.back();
+                    }
+                    cur = next;
+                }
+                return cur;
+            };
+            for (const auto& f : folders) {
+                ensureFolder(f);
             }
-            for (const auto& slot : slots) {
+            for (const auto& s : slots) {
+                ensureFolder(s.folder)->slots.push_back(&s);
+            }
+
+            // Drop a dragged spot onto a folder row to move it there ("" = back out to the root).
+            auto acceptSlotDrop = [&](const std::string& destFolder) {
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SAVEANYWHERE_SLOT")) {
+                        std::string dragged((const char*)pl->Data);
+                        std::string moved;
+                        if (SohSaveAnywhere::MoveToFolder(dragged, destFolder, &moved)) {
+                            if (selectedFile == dragged) {
+                                selectedFile = moved;
+                            }
+                            needsRefresh = true;
+                        } else {
+                            toast("failed to move spot (name already used there?)");
+                        }
+                    }
+                    ImGui::EndDragDropTarget();
+                }
+            };
+
+            auto drawSlot = [&](const SohSaveAnywhere::SlotInfo& slot) {
                 std::string tag = SohSaveAnywhere::Macro_SlotHasMacro(slot.fileName) ? "   [macro]" : "";
+                if (!slot.note.empty()) {
+                    tag += "   [note]";
+                }
                 std::string label = slot.name + "   [scene " + std::to_string(slot.sceneNum) + "]" + tag;
+                ImGui::PushID(slot.fileName.c_str());
                 if (ImGui::Selectable(label.c_str(), selectedFile == slot.fileName)) {
                     selectedFile = slot.fileName;
+                }
+                if (ImGui::BeginDragDropSource()) {
+                    selectedFile = slot.fileName;
+                    ImGui::SetDragDropPayload("SAVEANYWHERE_SLOT", slot.fileName.c_str(), slot.fileName.size() + 1);
+                    ImGui::Text("Move \"%s\"", slot.name.c_str());
+                    ImGui::EndDragDropSource();
                 }
                 // Double-click a row to load it immediately (only while in-game).
                 if (inGame && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                     selectedFile = slot.fileName;
-                    SohSaveAnywhere::Load(slot.fileName);
+                    if (!SohSaveAnywhere::Load(slot.fileName)) {
+                        toast("failed to load spot");
+                    }
                 }
+                ImGui::PopID();
+            };
+
+            std::function<void(FolderNode&)> drawFolders = [&](FolderNode& node) {
+                for (auto& child : node.children) {
+                    ImGui::PushID(child.path.c_str());
+                    const bool open = ImGui::TreeNodeEx(
+                        "##folder", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen, "%s  (%d)",
+                        child.name.c_str(), (int)child.slots.size());
+                    acceptSlotDrop(child.path);
+                    if (ImGui::BeginPopupContextItem("folderCtx")) {
+                        if (ImGui::MenuItem("Save new spots here")) {
+                            saveFolder = child.path;
+                        }
+                        if (ImGui::MenuItem("Move selected spot here", nullptr, false, !selectedFile.empty())) {
+                            std::string moved;
+                            if (SohSaveAnywhere::MoveToFolder(selectedFile, child.path, &moved)) {
+                                selectedFile = moved;
+                                needsRefresh = true;
+                            } else {
+                                toast("failed to move spot (name already used there?)");
+                            }
+                        }
+                        ImGui::Separator();
+                        // Opened outside the child window: a modal must live at the same ID-stack level.
+                        if (ImGui::MenuItem("Delete folder...")) {
+                            folderCtxTarget = child.path;
+                            deleteFolderContents = false;
+                            openFolderDeletePopup = true;
+                        }
+                        ImGui::EndPopup();
+                    }
+                    if (open) {
+                        drawFolders(child);
+                        for (auto* s : child.slots) {
+                            drawSlot(*s);
+                        }
+                        ImGui::TreePop();
+                    }
+                    ImGui::PopID();
+                }
+            };
+
+            ImGui::BeginChild("##SaveAnywhereList", ImVec2(0.0f, 260.0f), true);
+            if (slots.empty() && folders.empty()) {
+                ImGui::TextDisabled("(no saved spots yet)");
+            }
+            drawFolders(rootNode);
+            if (rootNode.children.empty()) {
+                // No folders in use: keep the plain flat list this screen has always shown.
+                for (auto* s : rootNode.slots) {
+                    drawSlot(*s);
+                }
+            } else {
+                // With folders around, loose spots get their own row so they can be dropped back out.
+                ImGui::PushID("##rootrow");
+                const bool rootOpen =
+                    ImGui::TreeNodeEx("##root", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen,
+                                      "(no folder)  (%d)", (int)rootNode.slots.size());
+                acceptSlotDrop("");
+                if (rootOpen) {
+                    for (auto* s : rootNode.slots) {
+                        drawSlot(*s);
+                    }
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
             }
             ImGui::EndChild();
+            ImGui::TextDisabled("Double-click a spot to load it (in game); drag one onto a folder to move it, "
+                                "right-click a folder for options.");
 
             ImGui::BeginDisabled(selectedFile.empty() || !inGame);
             if (ImGui::Button("Load Selected")) {
-                SohSaveAnywhere::Load(selectedFile);
+                if (!SohSaveAnywhere::Load(selectedFile)) {
+                    toast("failed to load spot");
+                }
+            }
+            ImGui::SameLine();
+            // Re-capture in place, keeping the spot's name/folder/note -- the tweak-and-resave loop. Straight
+            // through unless a macro is attached, since that macro's start state moves with the new capture.
+            if (ImGui::Button("Save Over Selected")) {
+                if (SohSaveAnywhere::Macro_SlotHasMacro(selectedFile)) {
+                    ImGui::OpenPopup("Overwrite spot with a macro?");
+                } else if (SohSaveAnywhere::Overwrite(selectedFile)) {
+                    needsRefresh = true;
+                    toast("spot updated");
+                } else {
+                    toast("failed to update spot");
+                }
             }
             ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("Re-capture this spot where you're standing now.\n"
+                                  "Keeps its name, folder and note.");
+            }
+            if (ImGui::BeginPopupModal("Overwrite spot with a macro?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::Text("\"%s\" has a recorded macro attached.", selectedFile.c_str());
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
+                                   "The macro replays from this spot's start state, so re-capturing it here\n"
+                                   "will change what the macro does. The recording itself is kept.");
+                ImGui::Separator();
+                if (ImGui::Button("Overwrite", ImVec2(130, 0))) {
+                    if (SohSaveAnywhere::Overwrite(selectedFile)) {
+                        needsRefresh = true;
+                        toast("spot updated");
+                    } else {
+                        toast("failed to update spot");
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
             ImGui::SameLine();
+            static bool alsoDeleteMacro = true;
             ImGui::BeginDisabled(selectedFile.empty());
             if (ImGui::Button("Delete Selected")) {
-                SohSaveAnywhere::Delete(selectedFile);
-                selectedFile.clear();
-                needsRefresh = true;
+                alsoDeleteMacro = true;
+                ImGui::OpenPopup("Delete save spot?");
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Move to...")) {
+                moveTarget.clear();
+                for (const auto& s : slots) {
+                    if (s.fileName == selectedFile) {
+                        moveTarget = s.folder; // start on the folder it's already in
+                        break;
+                    }
+                }
+                ImGui::OpenPopup("Move spot");
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Rename...")) {
+                renameBuf[0] = '\0';
+                for (const auto& s : slots) {
+                    if (s.fileName == selectedFile) {
+                        snprintf(renameBuf, sizeof(renameBuf), "%s", s.name.c_str());
+                        break;
+                    }
+                }
+                ImGui::OpenPopup("Rename spot");
             }
             ImGui::EndDisabled();
+
+            // Note editor for the selected spot. Reloads whenever the selection changes so it always shows what
+            // is actually on disk rather than a half-typed edit for a different spot.
+            if (!selectedFile.empty()) {
+                if (editNoteFor != selectedFile) {
+                    editNoteFor = selectedFile;
+                    editNoteBuf[0] = '\0';
+                    for (const auto& s : slots) {
+                        if (s.fileName == selectedFile) {
+                            snprintf(editNoteBuf, sizeof(editNoteBuf), "%s", s.note.c_str());
+                            break;
+                        }
+                    }
+                }
+                ImGui::Separator();
+                ImGui::Text("Note for \"%s\":", selectedFile.c_str());
+                ImGui::InputTextMultiline("##EditNote", editNoteBuf, sizeof(editNoteBuf), ImVec2(-1.0f, 60.0f));
+                if (ImGui::Button("Save Note")) {
+                    if (SohSaveAnywhere::SetNote(selectedFile, editNoteBuf)) {
+                        needsRefresh = true;
+                    } else {
+                        toast("failed to save note");
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Clear Note")) {
+                    editNoteBuf[0] = '\0';
+                    if (SohSaveAnywhere::SetNote(selectedFile, "")) {
+                        needsRefresh = true;
+                    } else {
+                        toast("failed to clear note");
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Preview Panel")) {
+                    // Put it on screen without loading, so the panel can be styled against the real text.
+                    std::string previewName = selectedFile;
+                    for (const auto& s : slots) {
+                        if (s.fileName == selectedFile) {
+                            previewName = s.name;
+                            break;
+                        }
+                    }
+                    SohSaveAnywhere::PreviewNote(previewName, editNoteBuf);
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("(shown on screen each time this spot is loaded)");
+            } else {
+                editNoteFor.clear();
+            }
+
+            // Appearance of the on-screen note panel. Sized for reading back on video, so the defaults are
+            // bigger than typical debug UI and the panel can be pinned to a screen edge for stable framing.
+            bool saveCVars = false;
+            if (ImGui::CollapsingHeader("Note Panel Appearance")) {
+                float fontScale = CVarGetFloat(CVAR_NOTE_PANEL("FontScale"), 1.4f);
+                ImGui::SetNextItemWidth(260.0f);
+                if (ImGui::SliderFloat("Font size", &fontScale, 0.75f, 4.0f, "%.2fx")) {
+                    CVarSetFloat(CVAR_NOTE_PANEL("FontScale"), fontScale);
+                    saveCVars = true;
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("(1.5x+ reads well at 1080p)");
+
+                int anchor = CVarGetInteger(CVAR_NOTE_PANEL("Anchor"), NOTE_ANCHOR_FREE);
+                ImGui::SetNextItemWidth(260.0f);
+                if (ImGui::Combo("Position", &anchor, "Free (drag/dock)\0Pinned left\0Pinned right\0")) {
+                    CVarSetInteger(CVAR_NOTE_PANEL("Anchor"), anchor);
+                    saveCVars = true;
+                }
+
+                float width = CVarGetFloat(CVAR_NOTE_PANEL("Width"), 380.0f);
+                ImGui::SetNextItemWidth(260.0f);
+                if (ImGui::SliderFloat("Width", &width, 200.0f, 900.0f, "%.0f px")) {
+                    CVarSetFloat(CVAR_NOTE_PANEL("Width"), width);
+                    saveCVars = true;
+                }
+
+                float bgAlpha = CVarGetFloat(CVAR_NOTE_PANEL("BgAlpha"), 0.85f);
+                ImGui::SetNextItemWidth(260.0f);
+                if (ImGui::SliderFloat("Background opacity", &bgAlpha, 0.0f, 1.0f, "%.2f")) {
+                    CVarSetFloat(CVAR_NOTE_PANEL("BgAlpha"), bgAlpha);
+                    saveCVars = true;
+                }
+
+                bool spotName = CVarGetInteger(CVAR_NOTE_PANEL("SpotName"), 1) != 0;
+                if (ImGui::Checkbox("Show the spot's name as a heading", &spotName)) {
+                    CVarSetInteger(CVAR_NOTE_PANEL("SpotName"), spotName);
+                    saveCVars = true;
+                }
+                bool titleBar = CVarGetInteger(CVAR_NOTE_PANEL("TitleBar"), 0) != 0;
+                if (ImGui::Checkbox("Show the window title bar", &titleBar)) {
+                    CVarSetInteger(CVAR_NOTE_PANEL("TitleBar"), titleBar);
+                    saveCVars = true;
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("(off = clean on camera; hover the panel for a Close button)");
+            }
+            if (saveCVars) {
+                // Persist once per frame rather than on every slider tick.
+                Ship::Context::GetInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+            }
+
+            if (ImGui::BeginPopupModal("Move spot", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::Text("Move \"%s\" to:", selectedFile.c_str());
+                ImGui::SetNextItemWidth(280.0f);
+                folderCombo("##MoveTargetFolder", moveTarget);
+                ImGui::TextDisabled("Any macro attached to the spot moves with it.");
+                ImGui::Separator();
+                if (ImGui::Button("Move", ImVec2(120, 0))) {
+                    std::string moved;
+                    if (SohSaveAnywhere::MoveToFolder(selectedFile, moveTarget, &moved)) {
+                        selectedFile = moved;
+                        needsRefresh = true;
+                    } else {
+                        toast("failed to move spot (name already used there?)");
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+
+            if (ImGui::BeginPopupModal("Rename spot", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::Text("New name for \"%s\":", selectedFile.c_str());
+                ImGui::SetNextItemWidth(280.0f);
+                ImGui::InputText("##RenameSpot", renameBuf, sizeof(renameBuf));
+                ImGui::TextDisabled("Renames the file too; an attached macro follows along.");
+                ImGui::Separator();
+                ImGui::BeginDisabled(renameBuf[0] == '\0');
+                if (ImGui::Button("Rename", ImVec2(120, 0))) {
+                    std::string renamed;
+                    if (SohSaveAnywhere::Rename(selectedFile, renameBuf, &renamed)) {
+                        selectedFile = renamed;
+                        needsRefresh = true;
+                    } else {
+                        toast("failed to rename spot (name already used?)");
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+
+            // Folder deletion, requested from a folder row's context menu inside the list child above.
+            if (openFolderDeletePopup) {
+                ImGui::OpenPopup("Delete folder?");
+                openFolderDeletePopup = false; // one-shot, so dismissing with Escape doesn't reopen it
+            }
+            if (ImGui::BeginPopupModal("Delete folder?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                const std::string prefix = folderCtxTarget + "/";
+                int spotsInside = 0, subfolders = 0;
+                for (const auto& s : slots) {
+                    if (s.folder == folderCtxTarget || s.folder.rfind(prefix, 0) == 0) {
+                        spotsInside++;
+                    }
+                }
+                for (const auto& f : folders) {
+                    if (f.rfind(prefix, 0) == 0) {
+                        subfolders++;
+                    }
+                }
+                const bool hasContents = spotsInside > 0 || subfolders > 0;
+                ImGui::Text("Delete folder \"%s\"?", folderCtxTarget.c_str());
+                if (hasContents) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "It holds %d saved spot(s) and %d subfolder(s).",
+                                       spotsInside, subfolders);
+                    ImGui::Checkbox("Delete everything inside too (cannot be undone)", &deleteFolderContents);
+                }
+                ImGui::Separator();
+                ImGui::BeginDisabled(hasContents && !deleteFolderContents);
+                if (ImGui::Button("Delete", ImVec2(120, 0))) {
+                    if (SohSaveAnywhere::DeleteFolder(folderCtxTarget, deleteFolderContents)) {
+                        // the selected spot may have just been deleted along with the folder
+                        if (selectedFile.rfind(prefix, 0) == 0) {
+                            selectedFile.clear();
+                        }
+                        if (saveFolder == folderCtxTarget || saveFolder.rfind(prefix, 0) == 0) {
+                            saveFolder.clear();
+                        }
+                        needsRefresh = true;
+                    } else {
+                        toast("failed to delete folder");
+                    }
+                    folderCtxTarget.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+                    folderCtxTarget.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            if (ImGui::BeginPopupModal("Delete save spot?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                const bool hasMacro = SohSaveAnywhere::Macro_SlotHasMacro(selectedFile);
+                ImGui::Text("Delete save spot \"%s\"?\nThis cannot be undone.", selectedFile.c_str());
+                if (hasMacro) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
+                                       "This spot has a recorded macro attached.\n"
+                                       "Without its start state the macro can no longer be played.");
+                    ImGui::Checkbox("Also delete the attached macro", &alsoDeleteMacro);
+                }
+                ImGui::Separator();
+                if (ImGui::Button("Delete", ImVec2(120, 0))) {
+                    if (hasMacro && alsoDeleteMacro) {
+                        SohSaveAnywhere::Macro_Delete(selectedFile);
+                    }
+                    SohSaveAnywhere::Delete(selectedFile);
+                    selectedFile.clear();
+                    needsRefresh = true;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
 
             // --- Macro (record inputs from a slot, replay deterministically) ---
             ImGui::Separator();
             const SohSaveAnywhere::MacroState mstate = SohSaveAnywhere::Macro_GetState();
             if (mstate == SohSaveAnywhere::MacroState::Recording) {
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
-                ImGui::Text("RECORDING - close this menu and play; reopen to stop.");
+                ImGui::Text("RECORDING - close the menu and play; reopen to stop.");
                 ImGui::PopStyleColor();
-                if (ImGui::Button("Stop & Save Macro")) {
+                if (ImGui::Button("Stop & Save")) {
                     SohSaveAnywhere::Macro_StopRecording();
                     needsRefresh = true;
                 }
@@ -341,6 +853,10 @@ void SohMenu::AddMenuDevTools() {
                     SohSaveAnywhere::Macro_StartRecording(selectedFile);
                 }
                 ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("Savewarps to the selected spot (deterministic seed), then records your "
+                                      "inputs until stopped.\nOverwriting re-records keep any chain blocks.");
+                }
                 ImGui::SameLine();
                 const bool canPlay =
                     !selectedFile.empty() && inGame && SohSaveAnywhere::Macro_SlotHasMacro(selectedFile);
@@ -349,6 +865,10 @@ void SohMenu::AddMenuDevTools() {
                     SohSaveAnywhere::Macro_Play(selectedFile);
                 }
                 ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("Savewarps to the selected spot's start state, then replays the recording "
+                                      "frame-for-frame.");
+                }
             }
         })
         .HideInSearch(true);
@@ -396,22 +916,186 @@ void SohMenu::AddMenuDevTools() {
             static int dragChild = -1;
             static float dragChildMouseX = 0.0f;
             static uint32_t dragChildOffset0 = 0;
+            // stick-frame range selection: the box can also grab a span of the Stick lane to shift in time
+            static int stickSelBegin = -1, stickSelEnd = -1;     // [begin, end) selected stick frames; -1 = none
+            static bool dragHasStick = false;                    // the active group-drag also shifts the stick span
+            static std::vector<int8_t> dragStickX0, dragStickY0; // pre-drag stick arrays (shift recomputed each frame)
+            static int dragStickB0 = 0, dragStickE0 = 0;         // pre-drag selected span
+
+            // Undo: snapshots of the editable state, pushed once per edit gesture (a held drag = one step).
+            // Ctrl+Z pops. Cleared whenever the editor (re)loads from disk, since frame counts may change.
+            struct EditSnapshot {
+                std::vector<SohSaveAnywhere::EditClip> clips;
+                std::vector<SohSaveAnywhere::MacroChildRef> children;
+                std::vector<int8_t> stickX, stickY;
+                bool wasDirty;
+            };
+            static std::vector<EditSnapshot> undoStack;
+            static bool gestureUndoPushed = false;
+            auto pushUndo = [&]() {
+                undoStack.push_back({ view.clips, view.children, view.stickX, view.stickY, dirty });
+                if (undoStack.size() > 50) {
+                    undoStack.erase(undoStack.begin());
+                }
+            };
+            // Call immediately before mutating `view`: pushes one undo step per gesture, so a 30-tick drag or
+            // a held InputInt arrow lands as a single Ctrl+Z.
+            auto editGuard = [&]() {
+                if (!gestureUndoPushed) {
+                    pushUndo();
+                    gestureUndoPushed = true;
+                }
+            };
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive()) {
+                gestureUndoPushed = false; // gesture over -> the next edit starts a new undo step
+            }
+
+            // Load a macro into the editor, resetting selection/undo (the one place switching goes through).
+            auto openMacroInEditor = [&](const std::string& ref) {
+                editSlot = ref;
+                loaded = SohSaveAnywhere::Macro_LoadForEdit(editSlot, view);
+                selectedClip = -1;
+                selectedClips.clear();
+                selectedChild = -1;
+                stickSelBegin = stickSelEnd = -1;
+                dirty = false;
+                undoStack.clear();
+            };
+            auto saveEdits = [&]() -> bool {
+                if (SohSaveAnywhere::Macro_SaveEdit(editSlot, view.clips, view.stickX, view.stickY,
+                                                    view.children)) {
+                    dirty = false;
+                    return true;
+                }
+                Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(
+                    3.0f, true, "macro: failed to write the file");
+                return false;
+            };
+
+            // Detect a recording finishing (whichever Stop button ended it, incl. the Save Anywhere page's)
+            // that WROTE the macro open in the editor -> reload the view so stale clips can't be re-saved
+            // over the fresh take. An aborted take bumps no write counter and leaves the editor untouched.
+            static bool wasRecording = false;
+            static std::string recTarget;
+            static uint32_t recWriteCounter0 = 0;
+            {
+                const auto mst = SohSaveAnywhere::Macro_GetState();
+                if (mst == SohSaveAnywhere::MacroState::Recording) {
+                    if (!wasRecording) {
+                        wasRecording = true;
+                        recWriteCounter0 = SohSaveAnywhere::Macro_GetWriteCounter();
+                    }
+                    recTarget = SohSaveAnywhere::Macro_GetRecordingTarget();
+                } else if (wasRecording) {
+                    wasRecording = false;
+                    if (!editSlot.empty() && recTarget == editSlot &&
+                        SohSaveAnywhere::Macro_GetWriteCounter() != recWriteCounter0) {
+                        openMacroInEditor(editSlot);
+                    }
+                    recTarget.clear();
+                }
+            }
 
             // --- Macro picker ---
+            static std::string pendingSwitchRef; // macro picked while unsaved edits exist (confirm first)
             std::string comboLabel = editSlot.empty() ? "(select a macro)" : editSlot;
-            ImGui::SetNextItemWidth(280.0f);
+            float comboW = ImGui::GetContentRegionAvail().x - 230.0f; // leave room for Delete / Re-record
+            ImGui::SetNextItemWidth(comboW < 260.0f ? 260.0f : comboW);
             if (ImGui::BeginCombo("Macro", comboLabel.c_str())) {
                 for (auto& it : SohSaveAnywhere::Macro_ListAll()) {
                     if (ImGui::Selectable((it.display + "##" + it.ref).c_str(), it.ref == editSlot)) {
-                        editSlot = it.ref;
-                        loaded = SohSaveAnywhere::Macro_LoadForEdit(editSlot, view);
-                        selectedClip = -1;
-                        selectedClips.clear();
-                        selectedChild = -1;
-                        dirty = false;
+                        if (loaded && dirty && it.ref != editSlot) {
+                            pendingSwitchRef = it.ref; // confirmed via the "Unsaved edits" modal below
+                        } else if (it.ref != editSlot || !loaded) {
+                            openMacroInEditor(it.ref);
+                        }
                     }
                 }
                 ImGui::EndCombo();
+            }
+            // (opened out here -- OpenPopup inside the combo would target the combo's popup ID scope)
+            if (!pendingSwitchRef.empty() && !ImGui::IsPopupOpen("Unsaved edits")) {
+                ImGui::OpenPopup("Unsaved edits");
+            }
+            if (ImGui::BeginPopupModal("Unsaved edits", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::Text("\"%s\" has unsaved edits.\nSwitch to \"%s\"?", editSlot.c_str(),
+                            pendingSwitchRef.c_str());
+                ImGui::Separator();
+                if (ImGui::Button("Save & Switch", ImVec2(130, 0))) {
+                    if (saveEdits()) {
+                        openMacroInEditor(pendingSwitchRef);
+                    }
+                    pendingSwitchRef.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Discard Edits", ImVec2(130, 0))) {
+                    openMacroInEditor(pendingSwitchRef);
+                    pendingSwitchRef.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(100, 0))) {
+                    pendingSwitchRef.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::SameLine();
+            // Also locked while recording/playing: deleting mid-recording would be undone by the take's own
+            // Stop & Save rewriting the file.
+            static std::vector<std::string> deleteRefParents; // chains referencing the macro, for the popup
+            ImGui::BeginDisabled(editSlot.empty() || SohSaveAnywhere::Macro_GetState() != SohSaveAnywhere::MacroState::Idle);
+            if (ImGui::Button("Delete##macro")) {
+                deleteRefParents = SohSaveAnywhere::Macro_FindParentsOf(editSlot);
+                ImGui::OpenPopup("Delete macro?");
+            }
+            ImGui::EndDisabled();
+            // Re-record: overwrite the selected LIBRARY macro with a fresh take from the current position.
+            // (Only for macros/ library macros; the recording overwrites the file on "Stop & Save".)
+            if (editSlot.rfind("macros/", 0) == 0 &&
+                SohSaveAnywhere::Macro_GetState() == SohSaveAnywhere::MacroState::Idle) {
+                ImGui::SameLine();
+                ImGui::BeginDisabled(gPlayState == nullptr);
+                if (ImGui::Button("Re-record##macro")) {
+                    SohSaveAnywhere::Macro_StartRecordingStandalone(editSlot.substr(7)); // strip "macros/"
+                }
+                ImGui::EndDisabled();
+                // AllowWhenDisabled: default IsItemHovered() returns false for disabled items, and the hint
+                // only matters while the button IS disabled.
+                if (gPlayState == nullptr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("Enter the game to re-record");
+                }
+            }
+            if (ImGui::BeginPopupModal("Delete macro?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::Text("Delete macro \"%s\"?\nThis removes the recording file and cannot be undone.",
+                            editSlot.c_str());
+                if (!deleteRefParents.empty()) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
+                                       "Warning: spliced in as a chain child by %d macro(s):",
+                                       (int)deleteRefParents.size());
+                    for (const auto& parent : deleteRefParents) {
+                        ImGui::BulletText("%s", parent.c_str());
+                    }
+                    ImGui::TextDisabled("Those chains will silently skip the missing child at playback.");
+                }
+                ImGui::Separator();
+                if (ImGui::Button("Delete", ImVec2(120, 0))) {
+                    SohSaveAnywhere::Macro_Delete(editSlot);
+                    editSlot.clear();
+                    loaded = false;
+                    selectedClip = -1;
+                    selectedClips.clear();
+                    selectedChild = -1;
+                    dirty = false;
+                    undoStack.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
             }
 
             // New standalone library macro (recorded from the current position, independent of any save state)
@@ -419,10 +1103,17 @@ void SohMenu::AddMenuDevTools() {
                 static char newMacroName[64] = "";
                 SohSaveAnywhere::MacroState mst = SohSaveAnywhere::Macro_GetState();
                 if (mst == SohSaveAnywhere::MacroState::Recording) {
-                    ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "RECORDING - close the menu and play.");
+                    ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
+                                       "RECORDING - close the menu and play; reopen to stop.");
                     ImGui::SameLine();
                     if (ImGui::Button("Stop & Save")) {
+                        // The recording-finished detector above reloads the editor next frame, but only when
+                        // the take actually wrote the macro that's open -- unsaved edits to others survive.
                         SohSaveAnywhere::Macro_StopRecording();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Abort##rec")) {
+                        SohSaveAnywhere::Macro_AbortRecording(); // discard the take, keep the original file
                     }
                 } else if (mst == SohSaveAnywhere::MacroState::Playing) {
                     ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f), "PLAYING...");
@@ -452,23 +1143,38 @@ void SohMenu::AddMenuDevTools() {
                 return;
             }
 
+            // While a take is being recorded the editor's view is stale and its actions are destructive
+            // (Play would discard the take; Save would write stale frames) -- lock it until the take ends.
+            if (SohSaveAnywhere::Macro_GetState() == SohSaveAnywhere::MacroState::Recording) {
+                ImGui::TextDisabled("Editor locked while recording -- finish the take with Stop & Save, "
+                                    "or discard it with Abort.");
+                return;
+            }
+
             // --- Toolbar ---
             if (ImGui::Button("Save")) {
-                SohSaveAnywhere::Macro_SaveEdit(editSlot, view.clips, view.stickX, view.stickY, view.children);
-                dirty = false;
+                saveEdits();
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Write the edits to the macro file (Ctrl+S)");
             }
             ImGui::SameLine();
             if (ImGui::Button("Revert")) {
-                SohSaveAnywhere::Macro_LoadForEdit(editSlot, view);
-                selectedClip = -1;
-                selectedClips.clear();
-                selectedChild = -1;
-                dirty = false;
+                openMacroInEditor(editSlot);
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Reload from disk, discarding unsaved edits");
             }
             ImGui::SameLine();
             ImGui::BeginDisabled(gPlayState == nullptr);
             if (ImGui::Button("Play")) {
                 SohSaveAnywhere::Macro_Play(editSlot);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip(editSlot.rfind("macros/", 0) == 0
+                                      ? "Library macro: plays from your current position."
+                                      : "Slot macro: savewarps to the slot's start state (recorded seed), "
+                                        "then plays.");
             }
             ImGui::SameLine();
             // Frame stepper: pause/resume the game and advance one frame at a time (also bound to F2 / F3).
@@ -488,12 +1194,32 @@ void SohMenu::AddMenuDevTools() {
             ImGui::SameLine();
             if (stepPaused) {
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "PAUSED");
-            } else if (dirty) {
+                ImGui::SameLine();
+            }
+            if (dirty) { // shown alongside PAUSED: frame-stepping is exactly when edits pile up
                 ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "(unsaved)");
             }
             ImGui::SameLine();
             ImGui::SetNextItemWidth(140.0f);
             ImGui::SliderFloat("Zoom", &pxPerFrame, 2.0f, 30.0f, "%.0f px/frame");
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Ctrl+mouse wheel on the timeline zooms at the cursor");
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Fit")) {
+                uint32_t maxF = view.lengthFrames;
+                for (auto& ch : view.children) {
+                    if (ch.offset + ch.length > maxF) {
+                        maxF = ch.offset + ch.length;
+                    }
+                }
+                float avail = ImGui::GetWindowWidth() - 130.0f; // minus the label column + chrome
+                float fit = maxF > 0 ? avail / (float)maxF : 30.0f;
+                pxPerFrame = fit < 2.0f ? 2.0f : (fit > 30.0f ? 30.0f : fit);
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Zoom so the whole macro fits the window");
+            }
             ImGui::SameLine();
             ImGui::Checkbox("Condensed", &condensed);
             if (ImGui::IsItemHovered()) {
@@ -516,18 +1242,30 @@ void SohMenu::AddMenuDevTools() {
             }
             ImGui::SameLine();
             if (ImGui::Button("Add Clip")) {
-                uint32_t e = view.lengthFrames < 5 ? view.lengthFrames : 5;
-                view.clips.push_back({ kButtons[addBtnIdx].bit, 0, e > 0 ? e : 1 });
+                // Drop the clip at the scrub position (not frame 0) so it lands where you're working.
+                uint32_t f0 = 0;
+                if (view.lengthFrames > 0 && stickFrame > 0) {
+                    f0 = (uint32_t)stickFrame >= view.lengthFrames ? view.lengthFrames - 1 : (uint32_t)stickFrame;
+                }
+                uint32_t e = f0 + 5 > view.lengthFrames ? view.lengthFrames : f0 + 5;
+                editGuard();
+                view.clips.push_back({ kButtons[addBtnIdx].bit, f0, e > f0 ? e : f0 + 1 });
                 selectedClip = (int)view.clips.size() - 1;
                 selectedClips = { selectedClip };
                 dirty = true;
             }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Add a clip of this button at the scrub position "
+                                  "(double-clicking a row drops a 1-frame clip)");
+            }
             ImGui::SameLine();
             // Delete every selected clip (erase high index -> low so earlier indices stay valid).
             auto deleteSelection = [&]() {
-                if (selectedClips.empty()) {
+                const bool hasStickSel = stickSelBegin >= 0 && stickSelEnd > stickSelBegin;
+                if (selectedClips.empty() && !hasStickSel) {
                     return;
                 }
+                editGuard();
                 for (int ci = (int)view.clips.size() - 1; ci >= 0; ci--) {
                     bool sel = false;
                     for (int s : selectedClips) {
@@ -539,6 +1277,16 @@ void SohMenu::AddMenuDevTools() {
                     if (sel) {
                         view.clips.erase(view.clips.begin() + ci);
                     }
+                }
+                // a selected stick span is cleared to neutral (0,0) rather than removing frames
+                if (hasStickSel) {
+                    for (int f = stickSelBegin; f < stickSelEnd && f < (int)view.stickX.size(); f++) {
+                        if (f >= 0) {
+                            view.stickX[f] = 0;
+                            view.stickY[f] = 0;
+                        }
+                    }
+                    stickSelBegin = stickSelEnd = -1;
                 }
                 selectedClips.clear();
                 selectedClip = -1;
@@ -553,7 +1301,7 @@ void SohMenu::AddMenuDevTools() {
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::Text("%u frames", view.lengthFrames);
+            ImGui::Text("%u frames | scrub: %d", view.lengthFrames, stickFrame);
 
             // --- Timeline ---  (ruler, button rows, movechain "Chain" lanes, then the stick row)
             const float rowH = 18.0f;
@@ -624,6 +1372,9 @@ void SohMenu::AddMenuDevTools() {
                     }
                     return -1;
                 };
+                // Stick lane vertical band (used for box-selecting / grabbing a span of stick frames)
+                const float stickTop = p0.y + headerH + buttonsH + childrenH;
+                const float stickBot = stickTop + stickRowH;
 
                 const uint32_t step = pxPerFrame < 6.0f ? 20u : (pxPerFrame < 12.0f ? 10u : 5u);
                 for (uint32_t f = 0; f <= view.lengthFrames; f += step) {
@@ -682,9 +1433,16 @@ void SohMenu::AddMenuDevTools() {
                 int hoverChild = -1;
                 for (int i = 0; i < (int)view.children.size(); i++) {
                     auto& ch = view.children[i];
+                    const bool missing = (ch.length == 0); // child file gone -> playback silently skips it
                     float x0 = frameX(ch.offset), x1 = frameX(ch.offset + (ch.length > 0 ? ch.length : 1));
+                    if (missing && x1 < x0 + 14.0f) {
+                        x1 = x0 + 14.0f; // keep a visible, clickable red stub instead of a 1-frame sliver
+                    }
                     float y0 = chainTop + i * childRowH + 2.0f, y1 = y0 + childRowH - 4.0f;
-                    ImU32 col = (i == selectedChild) ? IM_COL32(200, 150, 255, 235) : IM_COL32(150, 110, 200, 205);
+                    ImU32 col = missing
+                                    ? (i == selectedChild ? IM_COL32(255, 110, 110, 235) : IM_COL32(190, 70, 70, 205))
+                                    : (i == selectedChild ? IM_COL32(200, 150, 255, 235)
+                                                          : IM_COL32(150, 110, 200, 205));
                     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col, 3.0f);
                     dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(60, 30, 90, 255), 3.0f);
                     // label: drop the "macros/" library prefix (the lane/color already says it's a chain block)
@@ -692,20 +1450,67 @@ void SohMenu::AddMenuDevTools() {
                     if (ch.macroName.rfind("macros/", 0) == 0) {
                         disp += 7;
                     }
+                    std::string labelText = missing ? std::string(disp) + " (missing)" : std::string(disp);
                     float ty = y0 + ((y1 - y0) - ImGui::GetFontSize()) * 0.5f;
                     dl->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
-                    dl->AddText(ImVec2(x0 + 4.0f, ty), IM_COL32(255, 255, 255, 255), disp);
+                    dl->AddText(ImVec2(x0 + 4.0f, ty), IM_COL32(255, 255, 255, 255), labelText.c_str());
                     dl->PopClipRect();
                     if (canvasHovered && mouse.x >= x0 && mouse.x <= x1 && mouse.y >= y0 && mouse.y <= y1) {
                         hoverChild = i;
                     }
                 }
+                // hover details + right-click options for chain blocks (their labels clip on short blocks)
+                if (hoverChild >= 0 && dragChild < 0 && dragMode == 0 && !boxSelecting) {
+                    auto& hc = view.children[hoverChild];
+                    ImGui::SetTooltip("%s\noffset %u, length %u%s\n(right-click for options)",
+                                      hc.macroName.c_str(), hc.offset, hc.length,
+                                      hc.length == 0 ? " -- file missing, splice will be skipped!" : "");
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                        selectedChild = hoverChild;
+                        ImGui::OpenPopup("chainBlockCtx");
+                    }
+                }
+                if (ImGui::BeginPopup("chainBlockCtx")) {
+                    if (selectedChild >= 0 && selectedChild < (int)view.children.size()) {
+                        auto& cc = view.children[selectedChild];
+                        ImGui::Text("%s", cc.macroName.c_str());
+                        ImGui::SetNextItemWidth(110.0f);
+                        int ctxOff = (int)cc.offset;
+                        if (ImGui::InputInt("Offset##chainctx", &ctxOff)) {
+                            editGuard();
+                            cc.offset = (uint32_t)(ctxOff < 0 ? 0 : ctxOff);
+                            dirty = true;
+                        }
+                        if (ImGui::MenuItem("Remove block")) {
+                            editGuard();
+                            view.children.erase(view.children.begin() + selectedChild);
+                            selectedChild = -1;
+                            dirty = true;
+                        }
+                    } else {
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::EndPopup();
+                }
 
                 float sy = p0.y + headerH + buttonsH + childrenH + stickRowH * 0.5f + 4.0f;
+                // X (orange) under Y (green): angle inputs live on X, so it needs to be visible too.
+                for (uint32_t f = 0; f + 1 < view.stickX.size(); f++) {
+                    float a = sy - (view.stickX[f] / 127.0f) * (stickRowH * 0.45f);
+                    float b = sy - (view.stickX[f + 1] / 127.0f) * (stickRowH * 0.45f);
+                    dl->AddLine(ImVec2(frameX(f), a), ImVec2(frameX(f + 1), b), IM_COL32(230, 170, 70, 200));
+                }
                 for (uint32_t f = 0; f + 1 < view.stickX.size(); f++) {
                     float a = sy - (view.stickY[f] / 127.0f) * (stickRowH * 0.45f);
                     float b = sy - (view.stickY[f + 1] / 127.0f) * (stickRowH * 0.45f);
                     dl->AddLine(ImVec2(frameX(f), a), ImVec2(frameX(f + 1), b), IM_COL32(120, 200, 120, 200));
+                }
+
+                // selected stick span: a highlight over the Stick lane (drag it to shift those frames in time)
+                if (stickSelBegin >= 0 && stickSelEnd > stickSelBegin) {
+                    float hx0 = frameX((uint32_t)stickSelBegin), hx1 = frameX((uint32_t)stickSelEnd);
+                    dl->AddRectFilled(ImVec2(hx0, stickTop), ImVec2(hx1, stickBot), IM_COL32(120, 180, 255, 45));
+                    dl->AddRect(ImVec2(hx0, stickTop), ImVec2(hx1, stickBot), IM_COL32(150, 200, 255, 180));
                 }
 
                 // current stick-edit frame marker
@@ -756,6 +1561,14 @@ void SohMenu::AddMenuDevTools() {
                 };
                 const bool ctrl = ImGui::GetIO().KeyCtrl;
                 const bool inRuler = mouse.y < p0.y + headerH; // top strip = scrub zone
+                // cursor over the Stick lane, inside a selected span -> grabbing it starts a time-shift drag
+                const int mouseF = mouseFrame();
+                const bool overStickSel = stickSelBegin >= 0 && stickSelEnd > stickSelBegin &&
+                                          mouse.y >= stickTop && mouse.y <= stickBot && mouseF >= stickSelBegin &&
+                                          mouseF < stickSelEnd;
+                if (canvasHovered && inRuler && hoverChild < 0) {
+                    ImGui::SetTooltip("frame %d", mouseFrame()); // numeric echo while aiming a scrub
+                }
 
                 if (canvasHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && mouseRow >= 0 &&
                     view.lengthFrames > 0) {
@@ -764,6 +1577,7 @@ void SohMenu::AddMenuDevTools() {
                     if (f >= view.lengthFrames) {
                         f = view.lengthFrames - 1;
                     }
+                    editGuard();
                     view.clips.push_back({ kButtons[rowButtons[mouseRow]].bit, f, f + 1 });
                     selectedClip = (int)view.clips.size() - 1;
                     selectedClips = { selectedClip };
@@ -819,8 +1633,35 @@ void SohMenu::AddMenuDevTools() {
                                         dragE0.push_back(view.clips[s].endFrame);
                                     }
                                 }
+                                // a selected stick span rides along with the clip group
+                                dragHasStick = stickSelBegin >= 0 && stickSelEnd > stickSelBegin;
+                                if (dragHasStick) {
+                                    dragStickX0 = view.stickX;
+                                    dragStickY0 = view.stickY;
+                                    dragStickB0 = stickSelBegin;
+                                    dragStickE0 = stickSelEnd;
+                                }
                             }
                         }
+                    } else if (overStickSel) {
+                        // grab the selected stick span to slide it in time (carries any selected clips along)
+                        dragMode = 1;
+                        dragMouseStartX = mouse.x;
+                        dragIdx.clear();
+                        dragS0.clear();
+                        dragE0.clear();
+                        for (int s : selectedClips) {
+                            if (s >= 0 && s < (int)view.clips.size()) {
+                                dragIdx.push_back(s);
+                                dragS0.push_back(view.clips[s].startFrame);
+                                dragE0.push_back(view.clips[s].endFrame);
+                            }
+                        }
+                        dragHasStick = true;
+                        dragStickX0 = view.stickX;
+                        dragStickY0 = view.stickY;
+                        dragStickB0 = stickSelBegin;
+                        dragStickE0 = stickSelEnd;
                     } else if (inRuler && view.lengthFrames > 0) {
                         // ruler strip: scrub the current frame
                         scrubbing = true;
@@ -846,36 +1687,77 @@ void SohMenu::AddMenuDevTools() {
                     ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                     int d = (int)((mouse.x - dragChildMouseX) / pxPerFrame);
                     int no = (int)dragChildOffset0 + d;
+                    editGuard();
                     view.children[dragChild].offset = (uint32_t)(no < 0 ? 0 : no);
                     dirty = true;
                 }
 
-                // group move
-                if (dragMode == 1 && !dragIdx.empty() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                // group move (clips and/or a selected stick span, shifted together)
+                if (dragMode == 1 && (!dragIdx.empty() || dragHasStick) &&
+                    ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                     int d = (int)((mouse.x - dragMouseStartX) / pxPerFrame);
-                    int minStart = (int)dragS0[0], maxEnd = (int)dragE0[0];
-                    for (size_t k = 1; k < dragIdx.size(); k++) {
-                        if ((int)dragS0[k] < minStart) {
-                            minStart = (int)dragS0[k];
+                    // combined extent of everything being moved, so the shared delta keeps it in [0, length]
+                    bool haveExtent = false;
+                    int minStart = 0, maxEnd = 0;
+                    auto extend = [&](int s, int e) {
+                        if (!haveExtent) {
+                            minStart = s;
+                            maxEnd = e;
+                            haveExtent = true;
+                        } else {
+                            if (s < minStart) {
+                                minStart = s;
+                            }
+                            if (e > maxEnd) {
+                                maxEnd = e;
+                            }
                         }
-                        if ((int)dragE0[k] > maxEnd) {
-                            maxEnd = (int)dragE0[k];
-                        }
-                    }
-                    if (minStart + d < 0) {
-                        d = -minStart; // clamp the shared delta so nothing leaves [0, length]
-                    }
-                    if (maxEnd + d > (int)view.lengthFrames) {
-                        d = (int)view.lengthFrames - maxEnd;
-                    }
+                    };
                     for (size_t k = 0; k < dragIdx.size(); k++) {
-                        int ci = dragIdx[k];
-                        if (ci >= 0 && ci < (int)view.clips.size()) {
-                            view.clips[ci].startFrame = (uint32_t)((int)dragS0[k] + d);
-                            view.clips[ci].endFrame = (uint32_t)((int)dragE0[k] + d);
-                        }
+                        extend((int)dragS0[k], (int)dragE0[k]);
                     }
-                    dirty = true;
+                    if (dragHasStick) {
+                        extend(dragStickB0, dragStickE0);
+                    }
+                    if (haveExtent) {
+                        if (minStart + d < 0) {
+                            d = -minStart;
+                        }
+                        if (maxEnd + d > (int)view.lengthFrames) {
+                            d = (int)view.lengthFrames - maxEnd;
+                        }
+                        editGuard();
+                        for (size_t k = 0; k < dragIdx.size(); k++) {
+                            int ci = dragIdx[k];
+                            if (ci >= 0 && ci < (int)view.clips.size()) {
+                                view.clips[ci].startFrame = (uint32_t)((int)dragS0[k] + d);
+                                view.clips[ci].endFrame = (uint32_t)((int)dragE0[k] + d);
+                            }
+                        }
+                        if (dragHasStick) {
+                            // recompute from the pre-drag arrays each frame so the shift never compounds: the
+                            // source span moves to [b+d, e+d), vacated source frames go neutral (cut/paste).
+                            view.stickX = dragStickX0;
+                            view.stickY = dragStickY0;
+                            for (int f = dragStickB0; f < dragStickE0 && f < (int)view.stickX.size(); f++) {
+                                if (f >= 0) {
+                                    view.stickX[f] = 0;
+                                    view.stickY[f] = 0;
+                                }
+                            }
+                            for (int f = dragStickB0; f < dragStickE0; f++) {
+                                int df = f + d;
+                                if (df >= 0 && df < (int)view.stickX.size() && f >= 0 &&
+                                    f < (int)dragStickX0.size()) {
+                                    view.stickX[df] = dragStickX0[f];
+                                    view.stickY[df] = dragStickY0[f];
+                                }
+                            }
+                            stickSelBegin = dragStickB0 + d; // keep the highlight on the moved span
+                            stickSelEnd = dragStickE0 + d;
+                        }
+                        dirty = true;
+                    }
                 } else if (dragMode == 2 && dragPrimary >= 0 && dragPrimary < (int)view.clips.size() &&
                            ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                     auto& c = view.clips[dragPrimary];
@@ -886,6 +1768,7 @@ void SohMenu::AddMenuDevTools() {
                     if (ne > (int)view.lengthFrames) {
                         ne = (int)view.lengthFrames;
                     }
+                    editGuard();
                     c.endFrame = (uint32_t)ne;
                     dirty = true;
                 }
@@ -925,6 +1808,21 @@ void SohMenu::AddMenuDevTools() {
                         }
                         selectedClips.swap(hits);
                         selectedClip = selectedClips.empty() ? -1 : selectedClips.back();
+                        // also grab the Stick lane span when the marquee covers it
+                        if (view.lengthFrames > 0 && !(by1 < stickTop || by0 > stickBot)) {
+                            int sf0 = (int)((bx0 - p0.x) / pxPerFrame);
+                            int sf1 = (int)((bx1 - p0.x) / pxPerFrame) + 1;
+                            if (sf0 < 0) {
+                                sf0 = 0;
+                            }
+                            if (sf1 > (int)view.lengthFrames) {
+                                sf1 = (int)view.lengthFrames;
+                            }
+                            stickSelBegin = (sf1 > sf0) ? sf0 : -1;
+                            stickSelEnd = (sf1 > sf0) ? sf1 : -1;
+                        } else {
+                            stickSelBegin = stickSelEnd = -1;
+                        }
                     }
                 }
 
@@ -934,6 +1832,7 @@ void SohMenu::AddMenuDevTools() {
                         if (!ctrl) {
                             selectedClips.clear();
                             selectedClip = -1;
+                            stickSelBegin = stickSelEnd = -1;
                         }
                         if (view.lengthFrames > 0) {
                             int f = mouseFrame();
@@ -944,6 +1843,9 @@ void SohMenu::AddMenuDevTools() {
                     dragIdx.clear();
                     dragPrimary = -1;
                     dragChild = -1;
+                    dragHasStick = false;
+                    dragStickX0.clear();
+                    dragStickY0.clear();
                     scrubbing = false;
                     boxSelecting = false;
                     boxIsDrag = false;
@@ -958,28 +1860,148 @@ void SohMenu::AddMenuDevTools() {
                         r.macroName = nm;
                         r.offset = (uint32_t)(frame < 0 ? 0 : frame);
                         r.length = SohSaveAnywhere::Macro_GetMacroLength(nm);
+                        editGuard();
                         view.children.push_back(r);
                         selectedChild = (int)view.children.size() - 1;
                         dirty = true;
                     }
                     ImGui::EndDragDropTarget();
                 }
+
+                // Ctrl+wheel: zoom anchored at the cursor (the frame under the mouse stays put). Applied at the
+                // end of the pass so this frame draws consistently; the new zoom takes effect next frame.
+                if (canvasHovered && ImGui::GetIO().KeyCtrl && ImGui::GetIO().MouseWheel != 0.0f) {
+                    const float frameUnderMouse = (mouse.x - p0.x) / pxPerFrame;
+                    const float oldPx = pxPerFrame;
+                    pxPerFrame *= ImGui::GetIO().MouseWheel > 0.0f ? 1.2f : (1.0f / 1.2f);
+                    pxPerFrame = pxPerFrame < 2.0f ? 2.0f : (pxPerFrame > 30.0f ? 30.0f : pxPerFrame);
+                    if (pxPerFrame != oldPx) {
+                        ImGui::SetScrollX(ImGui::GetScrollX() + frameUnderMouse * (pxPerFrame - oldPx));
+                    }
+                }
             }
             ImGui::EndChild();
 
-            // Delete key removes the whole selection (unless a text field is focused).
-            if (!selectedClips.empty() && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+            // Delete key removes the whole selection (clips erased, stick span cleared to neutral).
+            if ((!selectedClips.empty() || (stickSelBegin >= 0 && stickSelEnd > stickSelBegin)) &&
+                !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
                 deleteSelection();
             }
 
-            if (!selectedClips.empty()) {
-                ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f), "%d note(s) selected", (int)selectedClips.size());
+            // Arrow keys nudge the selection (clips, or else the selected chain block); Shift = 10 frames.
+            if (!ImGui::IsAnyItemActive() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+                int nudge = 0;
+                if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
+                    nudge = -1;
+                } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
+                    nudge = 1;
+                }
+                if (nudge != 0 && ImGui::GetIO().KeyShift) {
+                    nudge *= 10;
+                }
+                const bool hasStickSel = stickSelBegin >= 0 && stickSelEnd > stickSelBegin;
+                if (nudge != 0 && (!selectedClips.empty() || hasStickSel)) {
+                    int minStart = (int)view.lengthFrames, maxEnd = 0; // clamp the shared delta like group-drag
+                    for (int s : selectedClips) {
+                        if (s >= 0 && s < (int)view.clips.size()) {
+                            minStart = (int)view.clips[s].startFrame < minStart ? (int)view.clips[s].startFrame
+                                                                                : minStart;
+                            maxEnd = (int)view.clips[s].endFrame > maxEnd ? (int)view.clips[s].endFrame : maxEnd;
+                        }
+                    }
+                    if (hasStickSel) {
+                        minStart = stickSelBegin < minStart ? stickSelBegin : minStart;
+                        maxEnd = stickSelEnd > maxEnd ? stickSelEnd : maxEnd;
+                    }
+                    if (minStart + nudge < 0) {
+                        nudge = -minStart;
+                    }
+                    if (maxEnd + nudge > (int)view.lengthFrames) {
+                        nudge = (int)view.lengthFrames - maxEnd;
+                    }
+                    if (nudge != 0) {
+                        editGuard();
+                        for (int s : selectedClips) {
+                            if (s >= 0 && s < (int)view.clips.size()) {
+                                view.clips[s].startFrame = (uint32_t)((int)view.clips[s].startFrame + nudge);
+                                view.clips[s].endFrame = (uint32_t)((int)view.clips[s].endFrame + nudge);
+                            }
+                        }
+                        if (hasStickSel) {
+                            // cut/paste the stick span by `nudge`, leaving the vacated source neutral
+                            std::vector<int8_t> sx0 = view.stickX, sy0 = view.stickY;
+                            for (int f = stickSelBegin; f < stickSelEnd && f < (int)view.stickX.size(); f++) {
+                                if (f >= 0) {
+                                    view.stickX[f] = 0;
+                                    view.stickY[f] = 0;
+                                }
+                            }
+                            for (int f = stickSelBegin; f < stickSelEnd; f++) {
+                                int df = f + nudge;
+                                if (df >= 0 && df < (int)view.stickX.size() && f >= 0 && f < (int)sx0.size()) {
+                                    view.stickX[df] = sx0[f];
+                                    view.stickY[df] = sy0[f];
+                                }
+                            }
+                            stickSelBegin += nudge;
+                            stickSelEnd += nudge;
+                        }
+                        dirty = true;
+                    }
+                } else if (nudge != 0 && selectedChild >= 0 && selectedChild < (int)view.children.size()) {
+                    int no = (int)view.children[selectedChild].offset + nudge;
+                    editGuard();
+                    view.children[selectedChild].offset = (uint32_t)(no < 0 ? 0 : no);
+                    dirty = true;
+                }
+
+                // Ctrl+S saves; Ctrl+Z undoes the last edit gesture.
+                if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+                    saveEdits();
+                }
+                if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false) && !undoStack.empty()) {
+                    EditSnapshot& snap = undoStack.back();
+                    view.clips = std::move(snap.clips);
+                    view.children = std::move(snap.children);
+                    view.stickX = std::move(snap.stickX);
+                    view.stickY = std::move(snap.stickY);
+                    dirty = snap.wasDirty;
+                    undoStack.pop_back();
+                    selectedClip = -1; // indices may no longer exist in the restored state
+                    selectedClips.clear();
+                    selectedChild = -1;
+                    stickSelBegin = stickSelEnd = -1;
+                    gestureUndoPushed = false;
+                }
             }
-            ImGui::TextDisabled("Drag the empty grid to box-select notes (Ctrl to add); Ctrl+click toggles one. "
-                                "Drag the top ruler (or click empty grid) to scrub. "
-                                "Double-click a row to drop a note. Drag a selected clip to move the group, "
-                                "its right edge to resize. Delete key removes the selection. "
-                                "Chain blocks (movechain) sit in their own lanes below the buttons - drag to slide them.");
+
+            if (!selectedClips.empty() || (stickSelBegin >= 0 && stickSelEnd > stickSelBegin)) {
+                std::string sel;
+                if (!selectedClips.empty()) {
+                    sel = std::to_string((int)selectedClips.size()) + " clip(s)";
+                }
+                if (stickSelBegin >= 0 && stickSelEnd > stickSelBegin) {
+                    if (!sel.empty()) {
+                        sel += " + ";
+                    }
+                    sel += "stick " + std::to_string(stickSelBegin) + "-" + std::to_string(stickSelEnd) + " (" +
+                           std::to_string(stickSelEnd - stickSelBegin) + "f)";
+                }
+                ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f), "%s selected", sel.c_str());
+            }
+            ImGui::TextDisabled("(?) Timeline controls");
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(
+                    "Click a clip to select it; Ctrl+click toggles; drag the empty grid to box-select (Ctrl adds).\n"
+                    "Drag a selected clip to move the group; drag its right edge to resize.\n"
+                    "Double-click a button row to drop a 1-frame clip.\n"
+                    "Box-select over the Stick lane to grab a span of stick frames; drag the highlighted span (or a\n"
+                    "selected clip) to shift it in time -- vacated stick frames go neutral. Delete clears the span.\n"
+                    "Left/Right arrows nudge the selection 1 frame (Shift = 10); Delete removes it; Ctrl+Z undoes.\n"
+                    "Drag the top ruler (or click empty grid) to scrub; Ctrl+wheel zooms at the cursor.\n"
+                    "Chain blocks sit in the lanes below the buttons: drag to slide, right-click for options.\n"
+                    "Stick lane: green = Y, orange = X. Ctrl+S saves.");
+            }
 
             // Numeric span editor for one selected clip: set a precise button-hold range without dragging.
             if (selectedClips.size() == 1 && selectedClips[0] >= 0 && selectedClips[0] < (int)view.clips.size()) {
@@ -995,6 +2017,7 @@ void SohMenu::AddMenuDevTools() {
                     if (s >= e) {
                         s = e - 1;
                     }
+                    editGuard();
                     c.startFrame = (uint32_t)s;
                     dirty = true;
                 }
@@ -1007,6 +2030,7 @@ void SohMenu::AddMenuDevTools() {
                     if (e > (int)view.lengthFrames) {
                         e = (int)view.lengthFrames;
                     }
+                    editGuard();
                     c.endFrame = (uint32_t)e;
                     dirty = true;
                 }
@@ -1016,6 +2040,7 @@ void SohMenu::AddMenuDevTools() {
 
             // --- Length: extend / crop / trim ---
             if (ImGui::CollapsingHeader("Length (extend / crop / trim)")) {
+                ImGui::TextDisabled("These write the file immediately -- and first COMMIT any unsaved edits.");
                 static int cropStart = 0, cropEnd = 0;
                 if (cropEnd <= 0 || cropEnd > (int)view.lengthFrames) {
                     cropEnd = (int)view.lengthFrames;
@@ -1025,16 +2050,14 @@ void SohMenu::AddMenuDevTools() {
                 }
                 auto doCrop = [&](uint32_t s, uint32_t e) {
                     // Save current edits first, then crop the file, then reload the cropped result.
-                    SohSaveAnywhere::Macro_SaveEdit(editSlot, view.clips, view.stickX, view.stickY, view.children);
+                    if (!saveEdits()) {
+                        return; // don't crop a file we couldn't commit the pending edits to
+                    }
                     if (SohSaveAnywhere::Macro_Crop(editSlot, s, e)) {
-                        SohSaveAnywhere::Macro_LoadForEdit(editSlot, view);
-                        selectedClip = -1;
-                        selectedClips.clear();
-                        selectedChild = -1;
+                        openMacroInEditor(editSlot);
                         stickFrame = 0;
                         cropStart = 0;
                         cropEnd = (int)view.lengthFrames;
-                        dirty = false;
                     }
                 };
 
@@ -1047,10 +2070,8 @@ void SohMenu::AddMenuDevTools() {
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("Append to end")) {
-                    SohSaveAnywhere::Macro_SaveEdit(editSlot, view.clips, view.stickX, view.stickY, view.children);
-                    if (SohSaveAnywhere::Macro_Extend(editSlot, (uint32_t)addFrames)) {
-                        SohSaveAnywhere::Macro_LoadForEdit(editSlot, view);
-                        dirty = false;
+                    if (saveEdits() && SohSaveAnywhere::Macro_Extend(editSlot, (uint32_t)addFrames)) {
+                        openMacroInEditor(editSlot);
                     }
                 }
                 ImGui::SameLine();
@@ -1134,6 +2155,7 @@ void SohMenu::AddMenuDevTools() {
                     int ny = (int)(((ctr.y - mp.y) / (padSize * 0.5f)) * 127.0f);
                     nx = nx < -128 ? -128 : (nx > 127 ? 127 : nx);
                     ny = ny < -128 ? -128 : (ny > 127 ? 127 : ny);
+                    editGuard();
                     view.stickX[stickFrame] = (int8_t)nx;
                     view.stickY[stickFrame] = (int8_t)ny;
                     sx = nx;
@@ -1156,15 +2178,18 @@ void SohMenu::AddMenuDevTools() {
                 ImGui::BeginGroup();
                 ImGui::SetNextItemWidth(170.0f);
                 if (ImGui::SliderInt("X", &sx, -128, 127)) {
+                    editGuard();
                     view.stickX[stickFrame] = (int8_t)sx;
                     dirty = true;
                 }
                 ImGui::SetNextItemWidth(170.0f);
                 if (ImGui::SliderInt("Y", &sy, -128, 127)) {
+                    editGuard();
                     view.stickY[stickFrame] = (int8_t)sy;
                     dirty = true;
                 }
                 if (ImGui::Button("Neutral (0,0)")) {
+                    editGuard();
                     view.stickX[stickFrame] = 0;
                     view.stickY[stickFrame] = 0;
                     dirty = true;
@@ -1187,13 +2212,15 @@ void SohMenu::AddMenuDevTools() {
                     if (b > (int)view.lengthFrames) {
                         b = (int)view.lengthFrames;
                     }
+                    if (b <= a) {
+                        return;
+                    }
+                    editGuard();
                     for (int f = a; f < b; f++) {
                         view.stickX[f] = (int8_t)sx;
                         view.stickY[f] = (int8_t)sy;
                     }
-                    if (b > a) {
-                        dirty = true;
-                    }
+                    dirty = true;
                 };
                 ImGui::SetNextItemWidth(90.0f);
                 ImGui::InputInt("From##fill", &fillFrom);
@@ -1249,10 +2276,12 @@ void SohMenu::AddMenuDevTools() {
                     ImGui::SetNextItemWidth(120.0f);
                     int off = (int)ch.offset;
                     if (ImGui::InputInt("Offset", &off)) {
+                        editGuard();
                         ch.offset = (uint32_t)(off < 0 ? 0 : off);
                         dirty = true;
                     }
                     if (ImGui::Button("Remove block")) {
+                        editGuard();
                         view.children.erase(view.children.begin() + selectedChild);
                         selectedChild = -1;
                         dirty = true;

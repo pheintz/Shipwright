@@ -46,10 +46,19 @@ enum class MacroState { Idle, Recording, Playing };
 void Macro_StartRecording(const std::string& slotFileName);  // record tied to a slot (savewarps to it)
 void Macro_StartRecordingStandalone(const std::string& name); // record from the current position into macros/
 void Macro_StopRecording(); // finalize and write the macro file
+void Macro_AbortRecording(); // discard an in-progress recording without writing (keeps any existing file)
 void Macro_Play(const std::string& macroRef); // slot-attached -> savewarp; standalone -> play from here
-void Macro_Stop(); // abort an in-progress record or playback
+// Stop playback, or FINALIZE (write) an in-progress recording -- same as Stop & Save.
+// To throw a recording away instead, use Macro_AbortRecording.
+void Macro_Stop();
 MacroState Macro_GetState();
 bool Macro_SlotHasMacro(const std::string& slotFileName);
+// While recording: the macro ref the take will be written to ("<slot>.bin" or "macros/<name>"); else "".
+// Lets the editor tell whether a finishing recording targeted the macro it has open.
+std::string Macro_GetRecordingTarget();
+// Bumped every time Macro_StopRecording actually writes a file. Sample before/after a recording to tell
+// whether it saved (Stop) or was discarded (Abort).
+uint32_t Macro_GetWriteCounter();
 
 // --- Frame stepper (pause / single-step the running game; works during macro playback or normal play) ---
 void Macro_StepTogglePause();      // freeze <-> resume
@@ -72,6 +81,13 @@ struct MacroListItem {
 };
 // All macros: slot-attached (top-level) and standalone (macros/). Used by the editor combo + chain library.
 std::vector<MacroListItem> Macro_ListAll();
+// Delete a macro's recording file (does not touch any Save Anywhere .bin slot it may be attached to).
+// Clears the open edit session if it was this macro. Returns true if a file was removed.
+bool Macro_Delete(const std::string& macroRef);
+// Refs of macros whose movechain references `macroRef` as a child. Used to warn before deleting a macro
+// that other chains splice in (playback silently skips a missing child). Reads every macro file; call on
+// user action (e.g. opening the delete confirmation), not per frame.
+std::vector<std::string> Macro_FindParentsOf(const std::string& macroRef);
 
 // --- Editor support ---
 // A button held over [startFrame, endFrame). The editor manipulates these; on save they regenerate the

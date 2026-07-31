@@ -173,7 +173,10 @@ void RegisterHyperBosses() {
         [](int16_t fileNum) { UpdateHyperBossesState(); });
 }
 
+void RegisterControllerMemory(); // SOH [ControllerMemory] (controls/ControllerMemory.cpp)
+
 void InitMods() {
     RegisterOcarinaTimeTravel();
     RegisterHyperBosses();
+    RegisterControllerMemory();
 }

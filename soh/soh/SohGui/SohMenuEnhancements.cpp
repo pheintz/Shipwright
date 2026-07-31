@@ -253,6 +253,18 @@ void SohMenu::AddMenuEnhancements() {
                               "where inputs can be held prematurely to be input immediately after the game resumes. "
                               "This essentially brings back behaviour from console releases which are lost on default "
                               "because SoH isn't limited to N64 hardware."));
+    AddWidget(path, "Pause Lag Window: %d frames", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("PauseLagWindow"))
+        .Options(IntSliderOptions()
+                     .Min(0)
+                     .Max(40)
+                     .DefaultValue(0)
+                     .Format("%d frames")
+                     .Tooltip("Holds the screen frozen for extra frames while the pause menu opens (after the "
+                              "letterbox closes, before the menu appears), simulating the pause-open lag of console "
+                              "releases. Hardware spends real frames here that SoH skips -- and Wii VC spends a "
+                              "different amount than N64. Combine with the Pause Buffer Input Window above to match "
+                              "a reference platform's full pause/unpause cycle for competitive parity."));
     AddWidget(path, "Simulated Input Lag: %d frames", WIDGET_CVAR_SLIDER_INT)
         .CVar(CVAR_SIMULATED_INPUT_LAG)
         .Options(IntSliderOptions()
@@ -1830,6 +1842,14 @@ void SohMenu::AddMenuEnhancements() {
         .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_CHEAT("SaveStatePromise"), 0) == 0; })
         .CVar(CVAR_CHEAT("SaveStatesEnabled"))
         .Options(CheckboxOptions().Tooltip("F5 to save, F6 to change slots, F7 to load"));
+    AddWidget(path, "Block loading a state from another scene", WIDGET_CVAR_CHECKBOX)
+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_CHEAT("SaveStatesEnabled"), 0) == 0; })
+        .CVar(CVAR_CHEAT("SaveStateBlockCrossScene"))
+        .Options(CheckboxOptions().Tooltip(
+            "Off by default: loading a state saved in a different scene is allowed.\n\n"
+            "A state only restores the game heaps. Scene, room and actor-overlay data live outside them, so a "
+            "cross-scene load leaves pointers aimed at resources the current scene never loaded -- it may look "
+            "fine, glitch, or crash. Turn this on to have such loads refused instead of attempted."));
 
     AddWidget(path, "Beta Quest", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Enable Beta Quest", WIDGET_CVAR_CHECKBOX)

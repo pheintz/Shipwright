@@ -805,6 +805,13 @@ void OTRGlobals::Initialize() {
                                               CVarGetInteger(CVAR_SETTING("AutoCaptureMouse"), 1));
     context->GetWindow()->SetForceCursorVisibility(CVarGetInteger(CVAR_SETTING("CursorVisibility"), 0));
 
+    // The macro frame stepper owns F2 (see Graph_StartFrame); if the libultraship mouse-capture hotkey is
+    // still on its F2 default, move it to the free F8 so both features keep working. A key the user remapped
+    // via "Shortcuts.MouseCapture" in shipofharkinian.json is left alone.
+    if (context->GetWindow()->GetMouseCaptureScancode() == Ship::KbScancode::LUS_KB_F2) {
+        context->GetWindow()->SetMouseCaptureScancode(Ship::KbScancode::LUS_KB_F8);
+    }
+
     context->InitAudio({ .SampleRate = 32000, .SampleLength = 1024, .DesiredBuffered = 1680 });
 
     SPDLOG_INFO("Starting Ship of Harkinian version {} (Branch: {} | Commit: {})", (char*)gBuildVersion,
@@ -1604,6 +1611,7 @@ extern "C" uint64_t GetUnixTimestamp() {
 extern "C" void Graph_StartFrame() {
 #ifndef __WIIU__
     using Ship::KbScancode;
+
     int32_t dwScancode = OTRGlobals::Instance->context->GetWindow()->GetLastScancode();
     OTRGlobals::Instance->context->GetWindow()->SetLastScancode(-1);
 
@@ -1622,11 +1630,12 @@ extern "C" void Graph_StartFrame() {
             break;
         }
         case KbScancode::LUS_KB_F2: {
-            // Macro frame stepper: toggle pause (freeze the game)
+            // Macro frame stepper: toggle pause (freeze the game). The Mouse Capture hotkey that defaults to F2
+            // is remapped to F8 at startup (see OTRGlobals::Initialize), so it no longer fires alongside this.
             SohSaveAnywhere::Macro_StepTogglePause();
             Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(
                 3.0f, true,
-                SohSaveAnywhere::Macro_StepIsPaused() ? "Frame step: PAUSED (F3 = advance)" : "Frame step: resumed");
+                SohSaveAnywhere::Macro_StepIsPaused() ? "Frame step: PAUSED (F4 back / F3 fwd)" : "Frame step: resumed");
             break;
         }
         case KbScancode::LUS_KB_F3: {
@@ -1651,7 +1660,8 @@ extern "C" void Graph_StartFrame() {
 
             switch (stateReturn) {
                 case SaveStateReturn::SUCCESS:
-                    SPDLOG_INFO("[SOH] Saved state to slot {}", slot);
+                    // Only *queued*. The snapshot runs at the end-of-frame safe point and can still fail (OOM),
+                    // so the outcome is logged there rather than claimed here.
                     break;
                 case SaveStateReturn::FAIL_WRONG_GAMESTATE:
                     SPDLOG_ERROR("[SOH] Can not save a state outside of \"GamePlay\"");
@@ -1687,13 +1697,11 @@ extern "C" void Graph_StartFrame() {
 
             switch (stateReturn) {
                 case SaveStateReturn::SUCCESS:
-                    SPDLOG_INFO("[SOH] Loaded state from slot {}", slot);
+                    // Only *queued*; the restore happens at the end-of-frame safe point and can still be
+                    // refused (e.g. the state belongs to another scene), so it's logged there instead.
                     break;
                 case SaveStateReturn::FAIL_INVALID_SLOT:
                     SPDLOG_ERROR("[SOH] Invalid State Slot Number {}", slot);
-                    break;
-                case SaveStateReturn::FAIL_STATE_EMPTY:
-                    SPDLOG_ERROR("[SOH] State Slot {} is empty", slot);
                     break;
                 case SaveStateReturn::FAIL_WRONG_GAMESTATE:
                     SPDLOG_ERROR("[SOH] Can not load a state outside of \"GamePlay\"");

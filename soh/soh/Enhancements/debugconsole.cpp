@@ -538,7 +538,8 @@ static bool SaveStateHandler(std::shared_ptr<Ship::Console> Console, const std::
 
     switch (rtn) {
         case SaveStateReturn::SUCCESS:
-            INFO_MESSAGE("[SOH] Saved state to slot %u", slot);
+            // Queued only; the snapshot runs at the end-of-frame safe point and its real outcome is logged there.
+            INFO_MESSAGE("[SOH] Queued save state to slot %u", slot);
             return 0;
         case SaveStateReturn::FAIL_WRONG_GAMESTATE:
             ERROR_MESSAGE("[SOH] Can not save a state outside of \"GamePlay\"");
@@ -555,12 +556,11 @@ static bool LoadStateHandler(std::shared_ptr<Ship::Console> Console, const std::
 
     switch (rtn) {
         case SaveStateReturn::SUCCESS:
-            INFO_MESSAGE("[SOH] Loaded state from slot (%u)", slot);
+            // Queued only; the restore runs at the end-of-frame safe point and can still be refused there
+            // (e.g. the state belongs to another scene), which is logged at that point.
+            INFO_MESSAGE("[SOH] Queued load state from slot (%u)", slot);
             return 0;
         case SaveStateReturn::FAIL_INVALID_SLOT:
-            ERROR_MESSAGE("[SOH] Invalid State Slot Number (%u)", slot);
-            return 1;
-        case SaveStateReturn::FAIL_STATE_EMPTY:
             ERROR_MESSAGE("[SOH] State Slot (%u) is empty", slot);
             return 1;
         case SaveStateReturn::FAIL_WRONG_GAMESTATE:
@@ -593,6 +593,68 @@ static bool StateSlotSelectHandler(std::shared_ptr<Ship::Console> Console, const
 
     OTRGlobals::Instance->gSaveStateMgr->SetCurrentSlot(slot);
     INFO_MESSAGE("[SOH] Slot %u selected", OTRGlobals::Instance->gSaveStateMgr->GetCurrentSlot());
+    return 0;
+}
+
+// --- Cutscene-pointer capture/replant (wrong-warp research) ---
+// Plant-only tooling: these write the same fields the game itself writes (csCtx.segment /
+// gSaveContext.cutsceneIndex) and never trigger anything. Consumption happens through the untouched
+// engine paths -- an entrance load with cutsceneIndex >= 0xFFF0 -- exactly like a real wrong warp.
+// The captured value is treated as opaque and never dereferenced (it may legitimately be stale garbage).
+static void* sCapturedCsSegment = NULL;
+static bool sHasCapturedCsSegment = false;
+
+static bool CsCaptureHandler(std::shared_ptr<Ship::Console> Console, const std::vector<std::string>& args,
+                             std::string* output) {
+    if (gPlayState == nullptr) {
+        ERROR_MESSAGE("gPlayState == nullptr");
+        return 1;
+    }
+    sCapturedCsSegment = gPlayState->csCtx.segment;
+    sHasCapturedCsSegment = true;
+    INFO_MESSAGE("[SOH] Captured cutscene pointer %p (cutsceneIndex 0x%04X)", sCapturedCsSegment,
+                 (unsigned int)gSaveContext.cutsceneIndex);
+    return 0;
+}
+
+static bool CsPlantHandler(std::shared_ptr<Ship::Console> Console, const std::vector<std::string>& args,
+                           std::string* output) {
+    if (gPlayState == nullptr) {
+        ERROR_MESSAGE("gPlayState == nullptr");
+        return 1;
+    }
+    void* value = sCapturedCsSegment;
+    if (args.size() >= 2) {
+        try {
+            value = (void*)(uintptr_t)std::stoull(args[1], nullptr, 16);
+        } catch (std::exception const& ex) {
+            ERROR_MESSAGE("[SOH] Address must be a hex number.");
+            return 1;
+        }
+    } else if (!sHasCapturedCsSegment) {
+        ERROR_MESSAGE("[SOH] Nothing captured yet -- run cs_capture first (or pass a hex address).");
+        return 1;
+    }
+    gPlayState->csCtx.segment = value;
+    INFO_MESSAGE("[SOH] Planted cutscene pointer %p", value);
+    return 0;
+}
+
+static bool CsIndexHandler(std::shared_ptr<Ship::Console> Console, const std::vector<std::string>& args,
+                           std::string* output) {
+    if (args.size() < 2) {
+        ERROR_MESSAGE("[SOH] Unexpected arguments passed");
+        return 1;
+    }
+    unsigned int index;
+    try {
+        index = std::stoi(args[1], nullptr, 16);
+    } catch (std::exception const& ex) {
+        ERROR_MESSAGE("[SOH] Cutscene index must be a hex number (e.g. FFF3).");
+        return 1;
+    }
+    INFO_MESSAGE("[SOH] cutsceneIndex 0x%04X -> 0x%04X", (unsigned int)gSaveContext.cutsceneIndex, index);
+    gSaveContext.cutsceneIndex = index;
     return 0;
 }
 
@@ -1603,6 +1665,22 @@ void DebugConsole_Init(void) {
                                "Sends player to the entered entrance (hex)",
                                {
                                    { "entrance", Ship::ArgumentType::NUMBER },
+                               } });
+
+    // Wrong-warp research: capture/replant the cutscene pointer. Plant-only -- consumption stays on the
+    // engine's own entrance-cutscene path. Recipe: cs_capture (in donor scene) ... cs_plant, cs_index FFF3,
+    // then take the entrance/warp under test.
+    CMD_REGISTER("cs_capture",
+                 { CsCaptureHandler, "Captures the current cutscene pointer (csCtx.segment) for replanting." });
+    CMD_REGISTER("cs_plant", { CsPlantHandler,
+                               "Plants the captured cutscene pointer, or an explicit hex address if given.",
+                               {
+                                   { "address (hex)", Ship::ArgumentType::TEXT, true },
+                               } });
+    CMD_REGISTER("cs_index", { CsIndexHandler,
+                               "Sets gSaveContext.cutsceneIndex (hex). >= FFF0 arms entrance-cutscene consumption.",
+                               {
+                                   { "index", Ship::ArgumentType::NUMBER },
                                } });
 
     // Gameplay

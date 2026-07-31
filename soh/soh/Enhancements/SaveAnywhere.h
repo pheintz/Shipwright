@@ -16,25 +16,69 @@
 #include <vector>
 #include <cstdint>
 
+#include <libultraship/libultraship.h>
+#include "soh/cvar_prefixes.h"
+
 namespace SohSaveAnywhere {
 
+// Longest note storable on a spot. Generous enough for a few lines of setup instructions.
+constexpr size_t kMaxNoteLength = 1000;
+
 struct SlotInfo {
-    std::string fileName; // file name on disk (relative to the save_anywhere folder)
+    std::string fileName; // path on disk relative to save_anywhere ("spot.bin", or "Dungeons/spot.bin" in a folder)
+    std::string folder;   // containing folder relative to save_anywhere; "" = root
     std::string name;     // user-facing label
+    std::string note;     // free-form instructions, shown on screen when the spot is loaded ("" = none)
     int32_t sceneNum;
     uint64_t timestamp; // unix seconds
 };
 
 // Capture the live game + player position into a new file. Must be called during gameplay.
+// `folder` ("" = root) is a relative folder under save_anywhere; it is created if missing.
 // Does NOT mutate live game state. Returns true on success.
-bool Save(const std::string& name);
+bool Save(const std::string& name, const std::string& folder = "", const std::string& note = "");
+
+// Re-capture the live game into an existing spot, keeping its name, folder and note. For tweak-and-resave
+// loops where delete-then-save would cost you the label and the note. Must be called during gameplay.
+// Note that any macro attached to the spot keeps playing from the NEW capture, so a re-save moves its start
+// state -- callers should say so when one is attached.
+bool Overwrite(const std::string& fileName);
 
 // Restore a stored state: load its gSaveContext, warp to the stored spot, and enter practice mode
 // (real-file saving suppressed). Must be called during gameplay. Returns true on success.
 bool Load(const std::string& fileName);
 
+// Every slot under save_anywhere, including those inside folders (the reserved macro library is skipped).
 std::vector<SlotInfo> List();
 bool Delete(const std::string& fileName);
+
+// --- Organization -------------------------------------------------------------------------------
+// Folders are plain directories under save_anywhere/, so they nest and survive outside the game.
+// "macros" at the root is reserved for the standalone macro library and can never be used as a folder.
+
+// All folders (recursive), relative to save_anywhere, '/'-separated and sorted.
+std::vector<std::string> ListFolders();
+bool CreateFolder(const std::string& folder);
+// Removes `folder`. With withContents=false it only succeeds when the folder is already empty.
+bool DeleteFolder(const std::string& folder, bool withContents);
+// Move a slot (carrying its attached .macro) into `folder` ("" = root). The slot's new relative
+// file name is written to outNewFileName when non-null, since moving changes it.
+bool MoveToFolder(const std::string& fileName, const std::string& folder, std::string* outNewFileName = nullptr);
+// Change a slot's display name; also renames its file (and any attached .macro) to match.
+bool Rename(const std::string& fileName, const std::string& newName, std::string* outNewFileName = nullptr);
+
+// --- Notes ---------------------------------------------------------------------------------------
+// Each spot can carry a free-form note ("hover here, then backflip"). It is stored after the save
+// payload, so files written before notes existed still load and simply report an empty note.
+
+// Replace a spot's note; "" clears it. Truncated to kMaxNoteLength. Returns true on success.
+bool SetNote(const std::string& fileName, const std::string& note);
+// Note of the most recently loaded spot ("" when it had none, or once dismissed), and the spot's name.
+const std::string& GetLoadedNote();
+const std::string& GetLoadedNoteTitle();
+void ClearLoadedNote();
+// Put a note on screen without loading anything, so the panel can be styled against real text.
+void PreviewNote(const std::string& title, const std::string& note);
 
 // True while a loaded practice state is active. SaveManager checks this to suppress real-file writes.
 bool IsPracticeMode();
@@ -42,6 +86,31 @@ bool IsPracticeMode();
 void ClearPracticeMode();
 
 } // namespace SohSaveAnywhere
+
+// CVars for the on-screen note panel's appearance (tuned from Dev Tools -> Save Anywhere).
+#define CVAR_NOTE_PANEL(var) CVAR_DEVELOPER_TOOLS("SaveAnywhereNote." var)
+
+enum NotePanelAnchor {
+    NOTE_ANCHOR_FREE = 0, // draggable / dockable wherever you put it
+    NOTE_ANCHOR_LEFT = 1, // pinned to the left edge at a fixed width
+    NOTE_ANCHOR_RIGHT = 2,
+};
+
+// On-screen panel showing the loaded spot's note. Shown automatically by Load() when the spot has one;
+// non-modal on purpose, so it never blocks input or perturbs a macro running from that spot.
+// Draw() is overridden to skip Ship::GuiWindow's default framing -- the panel does its own Begin/End so it can
+// control padding, rounding, opacity, font scale and edge anchoring, which is what makes it legible on video.
+class SaveAnywhereNoteWindow final : public Ship::GuiWindow {
+  public:
+    using GuiWindow::GuiWindow;
+
+    void Draw() override;
+    void InitElement() override {
+    }
+    void DrawElement() override;
+    void UpdateElement() override {
+    }
+};
 
 #endif // __cplusplus
 
