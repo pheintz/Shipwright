@@ -10,6 +10,7 @@
 
 #include "ResourceManagerHelpers.h"
 #include <fast/Fast3dWindow.h>
+#include <fast/backends/gfx_window_manager_api.h> // Fast::SetFrameIdleCallback (60Hz input polling)
 #include <ship/resource/File.h>
 #include <ship/window/Window.h>
 #include <soh/GameVersions.h>
@@ -1608,7 +1609,25 @@ extern "C" uint64_t GetUnixTimestamp() {
     return (uint64_t)millis.count();
 }
 
+// SOH [Enhancement] Console services the controller every VI (60Hz) while gameplay updates at 20Hz, so a press
+// landing anywhere inside a frame is caught and `cur` is the state as of the last retrace. The port samples
+// once per game update, which drops inputs that begin and end within a frame and moves the capture boundary
+// off the 60Hz grid. Registered with the frame pacer, this runs during the idle time the pacer would spend
+// sleeping (main thread, so SDL's event pump stays valid) and feeds the same accumulator the update drains.
+// The CVar is read here rather than at registration so it can be toggled live.
+static void SohPollInputDuringFrameIdle() {
+    if (CVarGetInteger(CVAR_ENHANCEMENT("SixtyHzInputPolling"), 0)) {
+        PadMgr_SampleInputs60Hz();
+    }
+}
+
 extern "C" void Graph_StartFrame() {
+    static bool sFrameIdlePollRegistered = false;
+    if (!sFrameIdlePollRegistered) {
+        sFrameIdlePollRegistered = true;
+        Fast::SetFrameIdleCallback(SohPollInputDuringFrameIdle);
+    }
+
 #ifndef __WIIU__
     using Ship::KbScancode;
 

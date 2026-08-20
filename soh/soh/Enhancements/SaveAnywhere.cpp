@@ -566,6 +566,23 @@ bool Load(const std::string& fileName) {
         gPlayState->actorCtx.flags.collect = restored.collect;
     }
 
+    // Commit the restored age against the scene teardown this load triggers. `linkAgeOnLoad`, not `linkAge`,
+    // is what survives a transition: Player_Destroy does `gSaveContext.linkAge = play->linkAgeOnLoad`, and
+    // Play_Destroy calls Inventory_SwapAgeEquipment() when the two disagree. Restoring gSaveContext alone
+    // would therefore be undone on the way out -- the age reverting to whatever the CURRENT scene loaded as,
+    // and the restored equipment swapped to the wrong age on top. Setting both is how the game's own age
+    // changes commit (the Temple of Time cutscenes write linkAgeOnLoad for exactly this reason).
+    gPlayState->linkAgeOnLoad = gSaveContext.linkAge;
+
+    // Force the incoming scene to (re)start its music. Environment_PlaySceneSequence only queues a sequence
+    // when `gSaveContext.seqId != play->sequenceCtx.seqId`, and seqId is a "what is already playing" tracker
+    // that we just overwrote from the file. Restoring a spot whose stored seqId happens to match the target
+    // scene's -- which is the common case, since the spot was saved in that scene -- would convince the game
+    // the right music is already playing and it would never start it. Same reset the game uses after a death
+    // or a Sun's Song time skip.
+    gSaveContext.seqId = (u8)NA_BGM_DISABLED;
+    gSaveContext.natureAmbienceId = NATURE_ID_DISABLED;
+
     // Room_AllocateAndLoad takes the room to load from respawn[respawnFlag - 1].roomIndex, which is what we're
     // about to set. That index only means anything in the scene it was captured in: when this spot's entrance
     // leads somewhere else -- which happens whenever gSaveContext.entranceIndex had drifted away from the live

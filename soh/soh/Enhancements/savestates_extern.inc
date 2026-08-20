@@ -284,3 +284,57 @@ extern "C" s16 sLastPlayedSong;
 extern "C" s16 sHasSunsSong;
 extern "C" s16 sMessageHasSetSfx;
 extern "C" u16 sOcarinaSongBitFlags;
+
+// Audio globals that live in the executable's data segment -- not inside gAudioHeap and not inside
+// gAudioContext, so the heap copies in SaveState::Save miss them entirely. Same class as the transition-actor
+// ids and the ActorDB instance counters.
+//
+// D_8016E320 is declared here as raw bytes: its element type (Struct_8016E320, two u8s) is a file-local
+// typedef in code_800F9280.c with no header, and the snapshot only ever memcpy's it. 4*5*2 == sizeof the real
+// array; if that struct ever grows, this needs to grow with it.
+extern "C" u8 gAudioSpecId;
+extern "C" u8 gSfxChannelLayout;
+extern "C" u32 sAudioSeqCmds[0x100];
+extern "C" u8 sSeqCmdWrPos;
+extern "C" u8 sSeqCmdRdPos;
+extern "C" u8 sNumSeqRequests[4];
+extern "C" u8 D_8016E320[4][5][2];
+extern "C" u8 D_80133408;
+extern "C" u8 D_8013340C;
+extern "C" u8 D_80133410[4];
+extern "C" u8 D_80133418;
+extern "C" s8 sSpecReverb;
+extern "C" s8 sAudioEnvReverb;
+extern "C" s8 sAudioCodeReverb;
+extern "C" u8 sPrevSeqMode;
+extern "C" u16 sPrevMainBgmSeqId;
+extern "C" s8 sAudioCutsceneFlag;
+
+// Engine globals in the data segment that change during gameplay and were likewise uncaptured. Found by
+// diffing every non-static mutable global in soh/src/code against this list.
+//
+// sSoundRequests is the SFX-side twin of the sequence command ring above: queued-but-unprocessed requests
+// with their own read/write cursors. Declared as raw bytes because its element type (SoundRequest) is a
+// file-local typedef in code_800F7260.c; the file documents it as size 0x18, and the snapshot only memcpy's
+// it. If that struct changes size this must change with it.
+extern "C" u8 sSoundRequests[0x100][0x18];
+extern "C" u8 sSoundRequestWriteIndex;
+extern "C" u8 sSoundRequestReadIndex;
+
+// Camera shake. An active quake at capture time otherwise keeps shaking (or stops) independently of the
+// restored state -- and it moves the camera, so it perturbs anything measured against on-screen geometry.
+extern "C" QuakeRequest sQuakeRequest[4];
+extern "C" s16 sQuakeRequestCount;
+extern "C" s16 D_80126250;
+
+// Letterbox. Worth capturing beyond the visuals: the pause-open path is gated on
+// ShrinkWindow_GetCurrentVal() == 0, so a stale value changes whether pausing is even permitted.
+extern "C" s32 sShrinkWindowVal;
+extern "C" s32 sShrinkWindowCurrentVal;
+extern "C" s32 D_8012CED0;
+
+// Weather / environment file-scope state (envCtx itself lives in the play state and is covered by the heap).
+extern "C" u8 gWeatherMode;
+extern "C" u8 gSkyboxBlendingEnabled;
+extern "C" s16 sLightningFlashAlpha;
+extern "C" u8 sGameOverLightsIntensity;

@@ -121,6 +121,17 @@ void SohMenu::AddMenuDevTools() {
             }
         })
         .SameLine(true);
+    AddWidget(path, "Frame Trace (CSV)", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_DEVELOPER_TOOLS("FrameTrace.Enabled"))
+        .Options(CheckboxOptions().Tooltip(
+            "Logs one row per frame to frame_trace.csv (next to the game) for diffing a frame-perfect setup "
+            "against a reference platform.\n\n"
+            "Columns: ticked (1 = game logic ran, 0 = frozen by the pause menu or frame stepper), "
+            "gameplayFrames, pause state, held/pressed buttons, raw and deadzone-adjusted stick, the derived "
+            "stick magnitude/angle/direction that actually gate movement and sidehops, Link's position, "
+            "velocity and yaw, the current action function, and the state flags.\n\n"
+            "Frozen frames are logged too - that is where an input can be consumed by a frame the player "
+            "never sees. Enabling starts a fresh file; disabling closes it."));
     AddWidget(path, "Log Level", WIDGET_CVAR_COMBOBOX)
         .CVar(CVAR_DEVELOPER_TOOLS("LogLevel"))
         .Options(ComboboxOptions()

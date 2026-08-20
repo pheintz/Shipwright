@@ -1683,6 +1683,12 @@ void PadMgr_RumbleReset(PadMgr* padmgr);
 void PadMgr_RumbleSet(PadMgr* padmgr, u8* ctrlrRumbles);
 void PadMgr_ProcessInputs(PadMgr* padmgr);
 void PadMgr_HandleRetraceMsg(PadMgr* padmgr);
+// SOH [Enhancement] Extra controller sample taken from the frame pacer's idle time, so input can be polled at
+// ~60Hz while the game updates at 20Hz (what console does). See padmgr.c.
+void PadMgr_SampleInputs60Hz(void);
+// SOH [FrameTrace] Derived control-stick values (z_player.c file statics) for the per-frame tracer.
+f32 Player_GetControlStickMagnitude(void);
+s16 Player_GetControlStickAngle(void);
 void PadMgr_HandlePreNMI(PadMgr* padmgr);
 // This function must remain commented out, because it is called incorrectly in
 // fault.c (actual bug in game), and the compiler notices and won't compile it

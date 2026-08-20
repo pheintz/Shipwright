@@ -306,6 +306,26 @@ void PadMgr_ProcessInputs(PadMgr* padMgr) {
     PadMgr_UnlockPadData(padMgr);
 }
 
+// #region SOH [Enhancement] 60Hz input sampling
+//
+// Console services the controller on every VI (60Hz) while gameplay updates at 20Hz, so `press` accumulates
+// across three samples and `cur` is the state as of the last retrace. The port samples once per game update
+// instead, which both drops inputs that start and end inside a frame and puts the capture boundary at the
+// update rather than at a 60Hz tick.
+//
+// PadMgr_SampleInputs60Hz is called from the frame pacer's idle slices (main thread) to add those extra
+// samples. It deliberately does NOT do the rest of PadMgr_HandleRetraceMsg's per-retrace housekeeping --
+// rumble timers, the mouse update and the controller status query are all once-per-frame work, and running
+// them three times over would make rumble count down at triple speed.
+u8 gPadMgrSampled60Hz = 0;
+
+void PadMgr_SampleInputs60Hz(void) {
+    osContGetReadData(gPadMgr.pads);
+    PadMgr_ProcessInputs(&gPadMgr);
+    gPadMgrSampled60Hz = 1;
+}
+// #endregion
+
 void PadMgr_HandleRetraceMsg(PadMgr* padMgr) {
     s32 i;
     OSMesgQueue* queue = PadMgr_LockSerialMesgQueue(padMgr);
@@ -316,7 +336,17 @@ void PadMgr_HandleRetraceMsg(PadMgr* padMgr) {
         padMgr->retraceCallback(padMgr, padMgr->retraceCallbackValue);
     }
     osRecvMesg(queue, NULL, OS_MESG_BLOCK);
-    osContGetReadData(padMgr->pads);
+    // #region SOH [Enhancement] With 60Hz sampling active the idle-slice polls already fed the accumulator
+    // this frame. Skip the sample here so `cur` stays aligned to the last 60Hz tick like console's, instead
+    // of being refreshed at the update itself. Falls through to the normal read whenever no idle poll ran
+    // (frame ran long, vsync off, pacer skipped) so input can never stall.
+    s32 alreadySampled = gPadMgrSampled60Hz;
+
+    gPadMgrSampled60Hz = 0;
+    if (!alreadySampled) {
+        osContGetReadData(padMgr->pads);
+    }
+    // #endregion
 
     Mouse_UpdateAll();
 
@@ -327,7 +357,11 @@ void PadMgr_HandleRetraceMsg(PadMgr* padMgr) {
     if (padMgr->preNMIShutdown) {
         memset(padMgr->pads, 0, sizeof(padMgr->pads));
     }
-    PadMgr_ProcessInputs(padMgr);
+    // SOH [Enhancement] paired with the sample skip above -- kept here (after the preNMI memset) so the
+    // vanilla ordering is preserved on the normal path.
+    if (!alreadySampled) {
+        PadMgr_ProcessInputs(padMgr);
+    }
     osContStartQuery(queue);
     osRecvMesg(queue, NULL, OS_MESG_BLOCK);
     osContGetQuery(padMgr->padStatus);

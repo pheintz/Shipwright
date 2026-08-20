@@ -452,9 +452,18 @@ void DoRBA(uint8_t itemToPutInBottle) {
     }
 }
 
+uint8_t ReadRBATargetByte() {
+    uint8_t previousBButton = gSaveContext.equips.buttonItems[0];
+    gSaveContext.equips.buttonItems[0] = ITEM_NONE;
+    DoBA();
+
+    uint8_t targetByte = gSaveContext.equips.buttonItems[0];
+    gSaveContext.equips.buttonItems[0] = previousBButton;
+    return targetByte;
+}
+
 bool DoHalfMilkRBA(uint8_t item) {
-    auto itemOnCRight = gSaveContext.equips.buttonItems[3];
-    return (item == ITEM_BOTTLE) && (gSaveContext.inventory.items[itemOnCRight] == ITEM_MILK_BOTTLE);
+    return (item == ITEM_BOTTLE) && (ReadRBATargetByte() == ITEM_MILK_BOTTLE);
 }
 
 void RegisterBottleAdventure() {

@@ -2058,6 +2058,18 @@ void Player_AnimReplaceNormalPlayLoopAdjusted(PlayState* play, Player* this, Lin
     Player_AnimReplacePlayLoopAdjusted(play, this, anim, 0x1C);
 }
 
+// #region SOH [FrameTrace] Read-only accessors for the derived control-stick values. These are what actually
+// gate movement and the sidehop/roll direction (see Player_ProcessControlStick's 55.0f check), so a trace of a
+// frame-perfect setup needs them alongside the raw axes.
+f32 Player_GetControlStickMagnitude(void) {
+    return sControlStickMagnitude;
+}
+
+s16 Player_GetControlStickAngle(void) {
+    return sControlStickAngle;
+}
+// #endregion
+
 void Player_ProcessControlStick(PlayState* play, Player* this) {
     s8 spinAngle;
     s8 direction;

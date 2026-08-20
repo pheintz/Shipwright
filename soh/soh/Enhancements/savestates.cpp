@@ -320,6 +320,43 @@ typedef struct SaveStateInfo {
     s16 sMessageHasSetSfx_copy;
     u16 sOcarinaSongBitFlags_copy;
 
+    // Audio globals from the executable's data segment. gAudioHeap and gAudioContext are both copied above,
+    // but these are neither -- so without them a restore puts back a heap laid out for one audio spec while
+    // the live spec id still says another (func_800E5F88 re-lays-out the heap on a spec change), and puts
+    // back gActiveSeqs without the sequence command ring that drives it.
+    u8 gAudioSpecId_copy;
+    u8 gSfxChannelLayout_copy;
+    u32 sAudioSeqCmds_copy[0x100];
+    u8 sSeqCmdWrPos_copy;
+    u8 sSeqCmdRdPos_copy;
+    u8 sNumSeqRequests_copy[4];
+    u8 D_8016E320_copy[4][5][2];
+    u8 D_80133408_copy;
+    u8 D_8013340C_copy;
+    u8 D_80133410_copy[4];
+    u8 D_80133418_copy;
+    s8 sSpecReverb_copy;
+    s8 sAudioEnvReverb_copy;
+    s8 sAudioCodeReverb_copy;
+    u8 sPrevSeqMode_copy;
+    u16 sPrevMainBgmSeqId_copy;
+    s8 sAudioCutsceneFlag_copy;
+
+    // Non-audio engine globals, same data-segment problem (see savestates_extern.inc).
+    u8 sSoundRequests_copy[0x100][0x18];
+    u8 sSoundRequestWriteIndex_copy;
+    u8 sSoundRequestReadIndex_copy;
+    QuakeRequest sQuakeRequest_copy[4];
+    s16 sQuakeRequestCount_copy;
+    s16 D_80126250_copy;
+    s32 sShrinkWindowVal_copy;
+    s32 sShrinkWindowCurrentVal_copy;
+    s32 D_8012CED0_copy;
+    u8 gWeatherMode_copy;
+    u8 gSkyboxBlendingEnabled_copy;
+    s16 sLightningFlashAlpha_copy;
+    u8 sGameOverLightsIntensity_copy;
+
     GameState* gGameStatePtr;
     PlayState* gPlayStatePtr;
     MtxF* sMatrixStackPtr;
@@ -385,6 +422,12 @@ class SaveState {
 
     void SaveMiscCodeData(void);
     void LoadMiscCodeData(void);
+
+    void SaveAudioGlobals(void);
+    void LoadAudioGlobals(void);
+
+    void SaveEngineGlobals(void);
+    void LoadEngineGlobals(void);
 
     void SaveHeapRoots(void);
     void LoadHeapRoots(void);
@@ -867,6 +910,78 @@ void SaveState::LoadMiscCodeData(void) {
     sOcarinaSongBitFlags = info->sOcarinaSongBitFlags_copy;
 }
 
+void SaveState::SaveAudioGlobals(void) {
+    info->gAudioSpecId_copy = gAudioSpecId;
+    info->gSfxChannelLayout_copy = gSfxChannelLayout;
+    memcpy(info->sAudioSeqCmds_copy, sAudioSeqCmds, sizeof(info->sAudioSeqCmds_copy));
+    info->sSeqCmdWrPos_copy = sSeqCmdWrPos;
+    info->sSeqCmdRdPos_copy = sSeqCmdRdPos;
+    memcpy(info->sNumSeqRequests_copy, sNumSeqRequests, sizeof(info->sNumSeqRequests_copy));
+    memcpy(info->D_8016E320_copy, D_8016E320, sizeof(info->D_8016E320_copy));
+    info->D_80133408_copy = D_80133408;
+    info->D_8013340C_copy = D_8013340C;
+    memcpy(info->D_80133410_copy, D_80133410, sizeof(info->D_80133410_copy));
+    info->D_80133418_copy = D_80133418;
+    info->sSpecReverb_copy = sSpecReverb;
+    info->sAudioEnvReverb_copy = sAudioEnvReverb;
+    info->sAudioCodeReverb_copy = sAudioCodeReverb;
+    info->sPrevSeqMode_copy = sPrevSeqMode;
+    info->sPrevMainBgmSeqId_copy = sPrevMainBgmSeqId;
+    info->sAudioCutsceneFlag_copy = sAudioCutsceneFlag;
+}
+
+void SaveState::LoadAudioGlobals(void) {
+    gAudioSpecId = info->gAudioSpecId_copy;
+    gSfxChannelLayout = info->gSfxChannelLayout_copy;
+    memcpy(sAudioSeqCmds, info->sAudioSeqCmds_copy, sizeof(info->sAudioSeqCmds_copy));
+    sSeqCmdWrPos = info->sSeqCmdWrPos_copy;
+    sSeqCmdRdPos = info->sSeqCmdRdPos_copy;
+    memcpy(sNumSeqRequests, info->sNumSeqRequests_copy, sizeof(info->sNumSeqRequests_copy));
+    memcpy(D_8016E320, info->D_8016E320_copy, sizeof(info->D_8016E320_copy));
+    D_80133408 = info->D_80133408_copy;
+    D_8013340C = info->D_8013340C_copy;
+    memcpy(D_80133410, info->D_80133410_copy, sizeof(info->D_80133410_copy));
+    D_80133418 = info->D_80133418_copy;
+    sSpecReverb = info->sSpecReverb_copy;
+    sAudioEnvReverb = info->sAudioEnvReverb_copy;
+    sAudioCodeReverb = info->sAudioCodeReverb_copy;
+    sPrevSeqMode = info->sPrevSeqMode_copy;
+    sPrevMainBgmSeqId = info->sPrevMainBgmSeqId_copy;
+    sAudioCutsceneFlag = info->sAudioCutsceneFlag_copy;
+}
+
+void SaveState::SaveEngineGlobals(void) {
+    memcpy(info->sSoundRequests_copy, sSoundRequests, sizeof(info->sSoundRequests_copy));
+    info->sSoundRequestWriteIndex_copy = sSoundRequestWriteIndex;
+    info->sSoundRequestReadIndex_copy = sSoundRequestReadIndex;
+    memcpy(info->sQuakeRequest_copy, sQuakeRequest, sizeof(info->sQuakeRequest_copy));
+    info->sQuakeRequestCount_copy = sQuakeRequestCount;
+    info->D_80126250_copy = D_80126250;
+    info->sShrinkWindowVal_copy = sShrinkWindowVal;
+    info->sShrinkWindowCurrentVal_copy = sShrinkWindowCurrentVal;
+    info->D_8012CED0_copy = D_8012CED0;
+    info->gWeatherMode_copy = gWeatherMode;
+    info->gSkyboxBlendingEnabled_copy = gSkyboxBlendingEnabled;
+    info->sLightningFlashAlpha_copy = sLightningFlashAlpha;
+    info->sGameOverLightsIntensity_copy = sGameOverLightsIntensity;
+}
+
+void SaveState::LoadEngineGlobals(void) {
+    memcpy(sSoundRequests, info->sSoundRequests_copy, sizeof(info->sSoundRequests_copy));
+    sSoundRequestWriteIndex = info->sSoundRequestWriteIndex_copy;
+    sSoundRequestReadIndex = info->sSoundRequestReadIndex_copy;
+    memcpy(sQuakeRequest, info->sQuakeRequest_copy, sizeof(info->sQuakeRequest_copy));
+    sQuakeRequestCount = info->sQuakeRequestCount_copy;
+    D_80126250 = info->D_80126250_copy;
+    sShrinkWindowVal = info->sShrinkWindowVal_copy;
+    sShrinkWindowCurrentVal = info->sShrinkWindowCurrentVal_copy;
+    D_8012CED0 = info->D_8012CED0_copy;
+    gWeatherMode = info->gWeatherMode_copy;
+    gSkyboxBlendingEnabled = info->gSkyboxBlendingEnabled_copy;
+    sLightningFlashAlpha = info->sLightningFlashAlpha_copy;
+    sGameOverLightsIntensity = info->sGameOverLightsIntensity_copy;
+}
+
 bool SaveState::SceneMatches(void) const {
     return gPlayState != nullptr && info->sceneNumCopy == gPlayState->sceneNum;
 }
@@ -1159,6 +1274,8 @@ bool SaveState::Save(void) {
     SaveOnePointDemoData();
     SaveOverlayStaticData();
     SaveMiscCodeData();
+    SaveAudioGlobals();
+    SaveEngineGlobals();
     SaveHeapRoots();
     return true;
 }
@@ -1219,5 +1336,7 @@ bool SaveState::Load(void) {
     LoadOnePointDemoData();
     LoadOverlayStaticData();
     LoadMiscCodeData();
+    LoadAudioGlobals();
+    LoadEngineGlobals();
     return true;
 }

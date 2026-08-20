@@ -242,6 +242,16 @@ void SohMenu::AddMenuEnhancements() {
             "Typically, inputs that are held prior to the buffer window are not included in the buffer. This "
             "setting changes that behavior to include them. This may cause some inputs to be re-triggered "
             "undesireably, for instance Z-Targeting something you might not want to."));
+    AddWidget(path, "60Hz Input Polling", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("SixtyHzInputPolling"))
+        .Options(CheckboxOptions().Tooltip(
+            "Samples the controller ~60 times a second while the game updates at 20, which is what console "
+            "does (the port otherwise samples once per game frame).\n\n"
+            "Catches quick taps that begin and end inside a single frame, and aligns the input capture "
+            "boundary to the 60Hz grid instead of to the game update. Expect input to feel very slightly "
+            "later - that delay is console's.\n\n"
+            "Needs the frame pacer to have idle time to work in, so it does nothing if the game is not "
+            "keeping up with the target frame rate."));
     AddWidget(path, "Pause Buffer Input Window: %d frames", WIDGET_CVAR_SLIDER_INT)
         .CVar(CVAR_ENHANCEMENT("PauseBufferWindow"))
         .Options(IntSliderOptions()

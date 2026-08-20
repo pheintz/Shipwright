@@ -12,7 +12,11 @@ extern "C" {
 #include "functions.h"
 #include "macros.h"
 #include "soh/cvar_prefixes.h"
+// DoorWarp1 struct for the blue warp timer row. Included inside extern "C" so everything global.h pulls in
+// keeps C linkage.
+#include "overlays/actors/ovl_Door_Warp1/z_door_warp1.h"
 extern PlayState* gPlayState;
+extern s16 sWarpTimerTarget; // blue warp: the value warpTimer is compared against (door_warp_1 file global)
 void GfxPrint_SetColor(GfxPrint* printer, u32 r, u32 g, u32 b, u32 a);
 void GfxPrint_SetPos(GfxPrint* printer, s32 x, s32 y);
 s32 GfxPrint_Printf(GfxPrint* printer, const char* fmt, ...);
@@ -153,6 +157,13 @@ std::vector<ValueTableElement> valueTable = {
     { "Health",             "gSaveContext.health",                  "HP:",     TYPE_S16,   false, []() -> void* { return &gSaveContext.health; },                       WHITE },
     { "Navi Timer",         "gSaveContext.naviTimer",               "NAVI:",   TYPE_U16,   false, []() -> void* { return &gSaveContext.naviTimer; },                    WHITE },
     { "Scene ID",           "play->sceneNum",                       "SCENE:",  TYPE_S16,   true,  []() -> void* { return &gPlayState->sceneNum; },                      WHITE },
+    // Counts ONLY frames where game logic actually ran: incremented inside Play_Update's
+    // `if (!isPaused && (IREG(72) == 0))`. Frozen during every kaleido state, so the delta across a
+    // pause/unpause is exactly how many game frames the cycle consumed -- the number to compare against a
+    // reference platform when a trick's frame timing differs.
+    { "Gameplay Frames",    "play->gameplayFrames",                 "GFRM:",   TYPE_U32,   true,  []() -> void* { return &gPlayState->gameplayFrames; },                WHITE },
+    // Kaleido state machine: 0 = unpaused, 1-2 open, 18 = unpause setup, 0x13 (19) = unpause-close.
+    { "Pause State",        "play->pauseCtx.state",                 "PAUSE:",  TYPE_U16,   true,  []() -> void* { return &gPlayState->pauseCtx.state; },                WHITE },
     { "Room ID",            "play->roomCtx.curRoom.num",            "ROOM:",   TYPE_S8,    true,  []() -> void* { return &gPlayState->roomCtx.curRoom.num; },           WHITE },
     { "Entrance ID",        "gSaveContext.entranceIndex",           "ENTR:",   TYPE_S32,   false, []() -> void* { return &gSaveContext.entranceIndex; },                WHITE },
     { "Cutscene ID",        "gSaveContext.cutsceneIndex",           "CUTS:",   TYPE_S32,   false, []() -> void* { return &gSaveContext.cutsceneIndex; },                WHITE },
@@ -193,6 +204,47 @@ std::vector<ValueTableElement> valueTable = {
         // else: idle but matching the last known pointer (watched live, or planted by the injector below)
         // -> sCsNameBuf still holds its name
         return (void*)sCsNameBuf;
+    }, WHITE },
+    // Blue warp (Door_Warp1). The live actor's counting timer is the one to watch: the warp fires when it
+    // passes sWarpTimerTarget with nextCutsceneIndex == 0xFFEF. The numeric readers dereference the returned
+    // pointer unconditionally, so this resolves to a static that reads 0 when no blue warp is loaded rather
+    // than ever handing back NULL.
+    { "Blue Warp Timer",    "DoorWarp1->warpTimer",                 "BWT:",    TYPE_U16,   true,  []() -> void* {
+        static u16 timer;
+        timer = 0;
+        for (Actor* actor = gPlayState->actorCtx.actorLists[ACTORCAT_ITEMACTION].head; actor != NULL;
+             actor = actor->next) {
+            if (actor->id == ACTOR_DOOR_WARP1) {
+                timer = ((DoorWarp1*)actor)->warpTimer;
+                break;
+            }
+        }
+        return &timer;
+    }, WHITE },
+    { "Blue Warp Target",   "sWarpTimerTarget",                     "BWTGT:",  TYPE_S16,   false, []() -> void* { return &sWarpTimerTarget; },                          WHITE },
+    // Camera facing. Read through the Camera_Get* accessors rather than the struct fields directly, because
+    // those substitute the debug camera's direction while it is active -- so these stay truthful with debug
+    // cam on. Each resolves to a static so a missing active camera reads 0 instead of faulting the reader.
+    { "Camera Yaw",         "Camera_GetCamDirYaw(active)",          "CAMY:",   TYPE_S16,   true,  []() -> void* {
+        static s16 yaw;
+        Camera* cam = GET_ACTIVE_CAM(gPlayState);
+        yaw = (cam != NULL) ? Camera_GetCamDirYaw(cam) : 0;
+        return &yaw;
+    }, WHITE },
+    { "Camera Pitch",       "Camera_GetCamDirPitch(active)",        "CAMP:",   TYPE_S16,   true,  []() -> void* {
+        static s16 pitch;
+        Camera* cam = GET_ACTIVE_CAM(gPlayState);
+        pitch = (cam != NULL) ? Camera_GetCamDirPitch(cam) : 0;
+        return &pitch;
+    }, WHITE },
+    // The yaw movement is actually measured against: Player_ProcessControlStick does
+    // sControlStickWorldYaw = Camera_GetInputDirYaw(GET_ACTIVE_CAM(play)) + sControlStickAngle.
+    // It can differ from the facing yaw above (e.g. while the camera is still settling).
+    { "Camera Input Yaw",   "Camera_GetInputDirYaw(active)",        "CAMIN:",  TYPE_S16,   true,  []() -> void* {
+        static s16 yaw;
+        Camera* cam = GET_ACTIVE_CAM(gPlayState);
+        yaw = (cam != NULL) ? Camera_GetInputDirYaw(cam) : 0;
+        return &yaw;
     }, WHITE },
     { "Link X",             "Player->actor.world.pos.x",            "X:",      TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.world.pos.x; }, WHITE },
     { "Link Y",             "Player->actor.world.pos.y",            "Y:",      TYPE_FLOAT, true,  []() -> void* { return &GET_PLAYER(gPlayState)->actor.world.pos.y; }, WHITE },
