@@ -708,6 +708,23 @@ void SohMenu::AddMenuDevTools() {
                 ImGui::SameLine();
                 ImGui::TextDisabled("(off = clean on camera; hover the panel for a Close button)");
             }
+
+            if (ImGui::CollapsingHeader("Cutscene Pointer")) {
+                bool defaultCs = CVarGetInteger(CVAR_SA_DEFAULT_CUTSCENE, 1) != 0;
+                if (ImGui::Checkbox("Plant a default cutscene when a spot has none", &defaultCs)) {
+                    CVarSetInteger(CVAR_SA_DEFAULT_CUTSCENE, defaultCs);
+                    saveCVars = true;
+                }
+                ImGui::TextWrapped(
+                    "When idle, csCtx.segment holds whatever the last scene left at that address -- which is "
+                    "exactly what a wrong warp consumes. A spot saved with no cutscene armed therefore resumes "
+                    "against different garbage from run to run. Planting %s instead makes that starting "
+                    "condition reproducible.",
+                    SohSaveAnywhere::kDefaultCutsceneName);
+                ImGui::TextDisabled("Off = leave the pointer exactly as the scene reload left it (vanilla).");
+                ImGui::TextDisabled("Spots that stored their own pointer are unaffected either way.");
+            }
+
             if (saveCVars) {
                 // Persist once per frame rather than on every slider tick.
                 Ship::Context::GetInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();

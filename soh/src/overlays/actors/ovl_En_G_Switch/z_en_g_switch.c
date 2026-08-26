@@ -39,7 +39,7 @@ void EnGSwitch_SpawnEffects(EnGSwitch* this, Vec3f* pos, s16 scale, s16 colorIdx
 void EnGSwitch_UpdateEffects(EnGSwitch* this, PlayState* play);
 void EnGSwitch_DrawEffects(EnGSwitch* this, PlayState* play);
 
-static s16 sCollectedCount = 0;
+s16 sCollectedCount = 0;
 
 static ColliderCylinderInit sCylinderInit = {
     {

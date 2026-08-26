@@ -24,7 +24,7 @@ void EnHeishi3_ResetAnimationToIdle(EnHeishi3* this, PlayState* play);
 void func_80A55D00(EnHeishi3* this, PlayState* play);
 void func_80A55BD4(EnHeishi3* this, PlayState* play);
 
-static s16 sPlayerCaught = 0;
+s16 sPlayerCaught = 0;
 
 const ActorInit En_Heishi3_InitVars = {
     ACTOR_EN_HEISHI3,

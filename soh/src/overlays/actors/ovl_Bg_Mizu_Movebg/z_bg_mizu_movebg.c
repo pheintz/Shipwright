@@ -62,7 +62,7 @@ static InitChainEntry sInitChain[] = {
 static Vec3f D_8089EBA0 = { 0.0f, 80.0f, 23.0f };
 static Vec3f D_8089EBAC = { 0.0f, 80.0f, 23.0f };
 
-static u8 D_8089EE40;
+u8 D_8089EE40;
 
 s32 func_8089DC30(PlayState* play) {
     s32 result;

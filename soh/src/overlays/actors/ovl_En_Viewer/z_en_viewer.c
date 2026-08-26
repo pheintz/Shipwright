@@ -30,7 +30,7 @@ void EnViewer_UpdateGanondorfCape(PlayState* play, EnViewer* this);
 void EnViewer_InitImpl(EnViewer* this, PlayState* play);
 void EnViewer_UpdateImpl(EnViewer* this, PlayState* play);
 
-static u8 sHorseSfxPlayed = false;
+u8 sHorseSfxPlayed = false;
 
 const ActorInit En_Viewer_InitVars = {
     ACTOR_EN_VIEWER,
@@ -82,7 +82,9 @@ static EnViewerInitData sInitData[] = {
       &gGanondorfEndingFloatAnim },
 };
 
-static EnGanonMant* sGanondorfCape;
+// SOH [SaveState] `static` removed so the save state can extern this. Linkage change only -- storage,
+// initialisation and every access in this file are unchanged.
+EnGanonMant* sGanondorfCape;
 
 static Vec3f sGanondorfNeckWorldPos;
 

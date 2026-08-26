@@ -21,7 +21,7 @@ void func_808B5934(BgSpot16Bombstone* this);
 void func_808B5AF0(BgSpot16Bombstone* this);
 void func_808B5A78(BgSpot16Bombstone* this);
 
-static EnBombf* sPlayerBomb = NULL;
+EnBombf* sPlayerBomb = NULL;
 
 static s16 sTimer = 0;
 

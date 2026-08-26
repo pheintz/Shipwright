@@ -87,6 +87,22 @@ void ClearPracticeMode();
 
 } // namespace SohSaveAnywhere
 
+// Cutscene pointer planted when a loaded spot carries none of its own. csCtx.segment is recycled garbage
+// while idle -- which is precisely what a wrong warp consumes -- so a spot saved with no cutscene armed would
+// otherwise resume against whatever the previous scene happened to leave at that address, and can behave
+// differently from one run to the next. Planting a known cutscene makes that starting condition reproducible.
+//
+// 1 = plant the default (on), 0 = leave csCtx.segment exactly as the scene reload left it, which is the
+// vanilla-faithful behaviour and what you want if you are studying what real garbage does.
+#define CVAR_SA_DEFAULT_CUTSCENE CVAR_DEVELOPER_TOOLS("SaveAnywhereDefaultCutscene")
+
+namespace SohSaveAnywhere {
+// Must be one of valueViewer's injectable paths -- it is planted through CutsceneInjector_PlantPath, which
+// resolves it to that table's own literal so the pointer stays recognisable to the injector afterwards.
+inline constexpr const char* kDefaultCutscenePath = "__OTR__scenes/shared/spot02_scene/gGraveyardIntroCs";
+inline constexpr const char* kDefaultCutsceneName = "Graveyard Intro";
+} // namespace SohSaveAnywhere
+
 // CVars for the on-screen note panel's appearance (tuned from Dev Tools -> Save Anywhere).
 #define CVAR_NOTE_PANEL(var) CVAR_DEVELOPER_TOOLS("SaveAnywhereNote." var)
 

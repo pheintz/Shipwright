@@ -43,7 +43,7 @@ void func_80AE009C(EnPoh* this, PlayState* play);
 void EnPoh_TalkRegular(EnPoh* this, PlayState* play);
 void EnPoh_TalkComposer(EnPoh* this, PlayState* play);
 
-static s16 D_80AE1A50 = 0;
+s16 D_80AE1A50 = 0;
 
 const ActorInit En_Poh_InitVars = {
     ACTOR_EN_POH,

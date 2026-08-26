@@ -85,7 +85,7 @@ static void* sEyeTextures[] = {
     gNabooruEyeClosedTex,
 };
 
-static s32 D_80AB4318 = 0;
+s32 D_80AB4318 = 0;
 
 #include "z_en_nb_cutscene_data.c" EARLY
 

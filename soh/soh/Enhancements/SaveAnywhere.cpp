@@ -139,6 +139,190 @@ struct PendingCutscene {
 };
 PendingCutscene sPendingCutscene;
 
+// Actor block, appended after the cutscene block. Save Anywhere works by reloading the scene, so every actor
+// is otherwise regenerated from the scene's own spawn tables -- NPCs snap back to authored positions and
+// anything spawned dynamically (the blue warp placed where the boss actually died, Ruto appearing after
+// Barinade) is simply gone. This records where things actually were.
+//
+// Deliberately plain data: id/params/pos/rot/room only, so a spot still restores across sessions and builds
+// the way the rest of the format does. That also means it restores POSITION, not internal actor state -- an
+// actor mid-animation comes back placed correctly with its state machine at default.
+constexpr uint32_t kActorBlockVersion = 2;
+constexpr uint32_t kMaxCapturedActors = 1024; // bound the file; scenes never legitimately hold this many
+
+#pragma pack(push, 1)
+// v1 layout, kept so spots saved before parent tracking still load. Records read through it get
+// parentIndex = -1, which leaves them to the ACTORCAT_BOSS backstop in ApplyPendingActors.
+struct ActorRecordV1 {
+    int16_t id;
+    int16_t params;
+    float x, y, z;
+    int16_t rotX, rotY, rotZ;
+    int8_t room;
+    uint8_t category;
+};
+
+struct ActorRecord {
+    int16_t id;
+    int16_t params;
+    float x, y, z;
+    int16_t rotX, rotY, rotZ;
+    int8_t room;
+    uint8_t category;
+    // Index into this same record array of the actor that was this one's Actor_SpawnAsChild parent, or -1 when
+    // it had no parent or the parent was not itself captured. This is the discriminator that decides whether a
+    // missing actor may be re-spawned; see ApplyPendingActors.
+    int16_t parentIndex;
+    uint8_t hadParent; // parent pointer was non-NULL, even if it did not resolve to a captured record
+};
+#pragma pack(pop)
+
+struct PendingActors {
+    bool armed = false;
+    int32_t sceneNum = -1;
+    std::vector<ActorRecord> records;
+};
+PendingActors sPendingActors;
+
+// Reconcile the captured list against whatever the reloaded scene spawned. Matching is by id+params: move the
+// first unclaimed match into place, and spawn anything with no match at all (that is what brings back the blue
+// warp and Ruto). Extra actors the scene spawned that were not captured are left alone -- deleting live actors
+// blind is far riskier than leaving one standing.
+//
+// Spawning is the dangerous half. Actor_Spawn leaves actor.parent NULL, and an actor written to be created by
+// Actor_SpawnAsChild dereferences that parent with no null check -- BossVa_AttachToBody does it on its very
+// first update (`GET_BODY(this)` is `(this)->actor.parent`), which crashed a Jabu boss-room load with an
+// access violation after five Barinade parts were re-spawned as orphans.
+//
+// The rule is NOT "never spawn a child": the blue warp is itself an Actor_SpawnAsChild of the boss in most
+// boss rooms (Goma, Dodongo, Fd/Fd2, Mo), and refusing to spawn children would delete the whole point of this
+// feature. What separates the two cases is whether the parent was still ALIVE when the spot was saved:
+//   * Barinade zapper -- parent is the Barinade body, which is alive and therefore also in the capture set.
+//     It is a constituent part; the body re-spawns it itself on init. Spawning it here duplicates it AND
+//     orphans it. Skip.
+//   * Blue warp -- its parent boss is dead, so the parent is not in the capture set. Nothing will bring the
+//     warp back on its own. Spawn it.
+// So the test is "did this record's parent resolve to another captured record", which is what parentIndex
+// holds. Records from a v1 file have no parent data (parentIndex -1) and fall through to the category
+// backstop below, which is why an already-saved spot does not have to be re-saved to stop crashing.
+void ApplyPendingActors() {
+    if (gPlayState == nullptr) {
+        return;
+    }
+    std::vector<Actor*> claimed;
+    claimed.reserve(sPendingActors.records.size());
+    int moved = 0;
+    int spawned = 0;
+    int skippedParented = 0;
+    int skippedBoss = 0;
+
+    for (const auto& rec : sPendingActors.records) {
+        if (rec.category >= ACTORCAT_MAX) {
+            continue;
+        }
+        Actor* match = nullptr;
+        for (Actor* a = gPlayState->actorCtx.actorLists[rec.category].head; a != nullptr; a = a->next) {
+            if (a->id != rec.id || a->params != rec.params) {
+                continue;
+            }
+            if (std::find(claimed.begin(), claimed.end(), a) != claimed.end()) {
+                continue;
+            }
+            match = a;
+            break;
+        }
+        if (match != nullptr) {
+            claimed.push_back(match);
+            match->world.pos.x = rec.x;
+            match->world.pos.y = rec.y;
+            match->world.pos.z = rec.z;
+            match->prevPos = match->world.pos;
+            match->home.pos = match->world.pos;
+            match->shape.rot.x = rec.rotX;
+            match->shape.rot.y = rec.rotY;
+            match->shape.rot.z = rec.rotZ;
+            match->world.rot = match->shape.rot;
+            moved++;
+            SPDLOG_DEBUG("[SaveAnywhere]   move   id={} params={:#06x} cat={} -> ({:.1f}, {:.1f}, {:.1f})",
+                         rec.id, (uint16_t)rec.params, rec.category, rec.x, rec.y, rec.z);
+        } else if (rec.parentIndex >= 0) {
+            // Parent was alive at save time and is in this same set: a constituent part, not a leftover.
+            skippedParented++;
+            SPDLOG_DEBUG("[SaveAnywhere]   skip   id={} params={:#06x} cat={} (parent record {} is alive; it "
+                         "spawns this itself)",
+                         rec.id, (uint16_t)rec.params, rec.category, rec.parentIndex);
+        } else if (rec.category == ACTORCAT_BOSS) {
+            // Backstop, and the only guard v1 records get. A boss is either spawned by the scene (so it would
+            // have matched above) or genuinely dead -- conjuring one is never what the player wants, and
+            // multi-part bosses are exactly the actors that deref parent unconditionally.
+            skippedBoss++;
+            SPDLOG_DEBUG("[SaveAnywhere]   skip   id={} params={:#06x} cat=BOSS (never re-spawn a boss actor)",
+                         rec.id, (uint16_t)rec.params);
+        } else {
+            Actor* a = Actor_Spawn(&gPlayState->actorCtx, gPlayState, rec.id, rec.x, rec.y, rec.z, rec.rotX,
+                                   rec.rotY, rec.rotZ, rec.params);
+            if (a != nullptr) {
+                claimed.push_back(a);
+                spawned++;
+                SPDLOG_DEBUG("[SaveAnywhere]   spawn  id={} params={:#06x} cat={} hadParent={} at "
+                             "({:.1f}, {:.1f}, {:.1f})",
+                             rec.id, (uint16_t)rec.params, rec.category, (int)rec.hadParent, rec.x, rec.y, rec.z);
+            } else {
+                SPDLOG_WARN("[SaveAnywhere]   spawn FAILED id={} params={:#06x} cat={}", rec.id,
+                            (uint16_t)rec.params, rec.category);
+            }
+        }
+    }
+    SPDLOG_INFO("[SaveAnywhere] Actor restore: {} moved, {} spawned, {} skipped (parented), {} skipped (boss), "
+                "{} recorded",
+                moved, spawned, skippedParented, skippedBoss, (uint32_t)sPendingActors.records.size());
+}
+
+void ArmActorRestore(std::vector<ActorRecord>&& records, int32_t sceneNum) {
+    sPendingActors.armed = true;
+    sPendingActors.sceneNum = sceneNum;
+    sPendingActors.records = std::move(records);
+
+    // Applied from OnPlayDrawEnd rather than OnSceneInit: the scene's own actors are not all spawned at init
+    // (room actors and transition actors arrive when the room finishes loading), and reconciling early would
+    // match nothing and duplicate everything. Draw-end also runs after every actor update, so spawning here
+    // cannot mutate a list that Actor_UpdateAll is walking.
+    static bool hookRegistered = false;
+    if (!hookRegistered) {
+        hookRegistered = true;
+        GameInteractor::Instance->RegisterGameHook<GameInteractor::OnPlayDrawEnd>([]() {
+            if (!sPendingActors.armed || gPlayState == nullptr) {
+                return;
+            }
+            if (gPlayState->sceneNum != sPendingActors.sceneNum || gPlayState->roomCtx.status != 0) {
+                return; // still loading -- the scene's actors are not all in place yet
+            }
+            sPendingActors.armed = false;
+            ApplyPendingActors();
+            sPendingActors.records.clear();
+        });
+    }
+}
+
+// Arm the configured default plant. Used wherever a spot turns out to have no usable cutscene pointer of its
+// own, so csCtx.segment ends up at a known cutscene rather than at whatever the scene reload left there.
+// Returns false when the default is switched off, meaning the caller should leave the pointer alone.
+bool ArmDefaultCutscene(const char* why) {
+    if (CVarGetInteger(CVAR_SA_DEFAULT_CUTSCENE, 1) == 0) {
+        return false;
+    }
+    sPendingCutscene.usePath = true;
+    sPendingCutscene.path = SohSaveAnywhere::kDefaultCutscenePath;
+    sPendingCutscene.armed = true;
+    // Deliberately NOT inheriting block.state/frames here: those describe a cutscene that is not the one being
+    // planted. A default plant arms the pointer only, with the cutscene idle.
+    sPendingCutscene.state = 0;
+    sPendingCutscene.frames = 0;
+    SPDLOG_INFO("[SaveAnywhere] Planting default cutscene '{}' because {}", SohSaveAnywhere::kDefaultCutsceneName,
+                why);
+    return true;
+}
+
 void ArmCutsceneRestore(const CutsceneBlock& block) {
     sPendingCutscene = {};
     sPendingCutscene.state = block.state;
@@ -160,9 +344,11 @@ void ArmCutsceneRestore(const CutsceneBlock& block) {
         SPDLOG_INFO("[SaveAnywhere] Cutscene pointer {:#x} not restored: it was a raw address from an earlier "
                     "run. Plant it with the injector and re-save the spot to make it persistent.",
                     block.segment);
-        return;
-    } else {
-        return; // nothing was set when the spot was saved
+        if (!ArmDefaultCutscene("the stored pointer was a stale raw address")) {
+            return;
+        }
+    } else if (!ArmDefaultCutscene("the spot carries no cutscene pointer")) {
+        return; // nothing stored, and the default is switched off
     }
 
     // Registered on first use rather than at startup, since this file has no init entry point. The hook is
@@ -178,9 +364,19 @@ void ArmCutsceneRestore(const CutsceneBlock& block) {
             sPendingCutscene.armed = false;
             if (sPendingCutscene.usePath) {
                 if (!CutsceneInjector_PlantPath(sPendingCutscene.path.c_str())) {
-                    SPDLOG_WARN("[SaveAnywhere] Cutscene '{}' is no longer a known injectable path; pointer left "
-                                "as the scene set it",
-                                sPendingCutscene.path);
+                    // The stored name is gone (renamed asset, or a spot from a build that had it). Fall back to
+                    // the default rather than leaving the pointer at scene garbage.
+                    const bool useDefault = CVarGetInteger(CVAR_SA_DEFAULT_CUTSCENE, 1) != 0 &&
+                                            sPendingCutscene.path != SohSaveAnywhere::kDefaultCutscenePath &&
+                                            CutsceneInjector_PlantPath(SohSaveAnywhere::kDefaultCutscenePath);
+                    SPDLOG_WARN("[SaveAnywhere] Cutscene '{}' is no longer a known injectable path; {}",
+                                sPendingCutscene.path,
+                                useDefault ? "planted the default instead" : "pointer left as the scene set it");
+                    if (!useDefault) {
+                        return;
+                    }
+                    gPlayState->csCtx.state = 0;
+                    gPlayState->csCtx.frames = 0;
                     return;
                 }
                 SPDLOG_INFO("[SaveAnywhere] Re-planted cutscene pointer '{}' in scene {}", sPendingCutscene.path,
@@ -304,6 +500,39 @@ void NotifySaveAnywhere(const char* msg) {
     }
 }
 
+// Refuse to capture or restore while the engine is between states. Only gPlayState was checked before, which
+// let a spot be taken or loaded in situations that produce silent nonsense rather than a clean failure:
+//
+//  - Mid-transition. Saving here reads gSaveContext.entranceIndex while the transition is in the middle of
+//    reassigning it, and the player position mid-warp, so the spot records a scene/entrance pair that never
+//    existed together. Loading here is worse: Play_Update only starts a transition when
+//    `transitionMode == TRANS_MODE_OFF` (z_play.c:740), so our TRANS_TRIGGER_START does not restart the
+//    running one -- it sits set and fires once the current transition ends, warping again to whatever
+//    nextEntranceIndex holds by then.
+//  - Game over, or any gameMode other than normal play (title, file select, credits). gPlayState is non-null
+//    in several of those, but the savegame and player state are not in a coherent gameplay configuration.
+//
+// outReason is a short phrase for the on-screen notification.
+bool EngineStateIsRestorable(const char** outReason) {
+    if (gPlayState == nullptr) {
+        *outReason = "not in gameplay";
+        return false;
+    }
+    if (gPlayState->transitionTrigger != TRANS_TRIGGER_OFF || gPlayState->transitionMode != TRANS_MODE_OFF) {
+        *outReason = "a scene transition is in progress";
+        return false;
+    }
+    if (gPlayState->gameOverCtx.state != GAMEOVER_INACTIVE) {
+        *outReason = "game over is in progress";
+        return false;
+    }
+    if (gSaveContext.gameMode != GAMEMODE_NORMAL) {
+        *outReason = "not in normal gameplay";
+        return false;
+    }
+    return true;
+}
+
 // Move a slot's .bin plus its attached .macro. Assumes the destination .bin does not exist.
 bool MoveSlotFiles(const std::filesystem::path& from, const std::filesystem::path& to) {
     std::error_code ec;
@@ -350,8 +579,10 @@ void FlushLiveSceneFlags(SaveContext& ctx) {
 // Capture the live game into `path`, labelled `name` and carrying `note`. Shared by Save (new file) and
 // Overwrite (existing file, keeping its name/folder/note), so both produce byte-identical captures.
 bool WriteSpot(const std::filesystem::path& path, const std::string& name, const std::string& note) {
-    if (gPlayState == nullptr) {
-        SPDLOG_ERROR("[SaveAnywhere] Cannot save outside of gameplay");
+    const char* reason = "";
+    if (!EngineStateIsRestorable(&reason)) {
+        SPDLOG_ERROR("[SaveAnywhere] Cannot save: {}", reason);
+        NotifySaveAnywhere("can't save here right now");
         return false;
     }
 
@@ -424,6 +655,58 @@ bool WriteSpot(const std::filesystem::path& path, const std::string& name, const
     out.write((const char*)&respawn, sizeof(respawn));
     WriteNote(out, note);
     out.write((const char*)&cs, sizeof(cs));
+
+    // Actor block: everything live except the player, so a reloaded scene can be put back the way it was
+    // rather than regenerated from its spawn tables.
+    {
+        std::vector<ActorRecord> actors;
+        std::vector<Actor*> sources; // parallel to `actors`, so parent pointers can be resolved to indices
+        for (int cat = 0; cat < ACTORCAT_MAX; cat++) {
+            if (cat == ACTORCAT_PLAYER) {
+                continue; // Link is placed by the respawn point above
+            }
+            for (Actor* a = gPlayState->actorCtx.actorLists[cat].head;
+                 a != nullptr && actors.size() < kMaxCapturedActors; a = a->next) {
+                ActorRecord rec = {};
+                rec.id = a->id;
+                rec.params = a->params;
+                rec.x = a->world.pos.x;
+                rec.y = a->world.pos.y;
+                rec.z = a->world.pos.z;
+                rec.rotX = a->shape.rot.x;
+                rec.rotY = a->shape.rot.y;
+                rec.rotZ = a->shape.rot.z;
+                rec.room = a->room;
+                rec.category = (uint8_t)cat;
+                rec.hadParent = (a->parent != nullptr) ? 1 : 0;
+                rec.parentIndex = -1; // filled in below, once every live actor has an index
+                actors.push_back(rec);
+                sources.push_back(a);
+            }
+        }
+        // Second pass: turn each parent pointer into an index into the record array. A parent that does not
+        // resolve stays -1 -- that means it was already dead (its child outlived it, e.g. the blue warp whose
+        // boss is gone), and such a child is safe for the restore to re-spawn. See ApplyPendingActors.
+        for (size_t i = 0; i < actors.size(); i++) {
+            Actor* parent = sources[i]->parent;
+            if (parent == nullptr) {
+                continue;
+            }
+            for (size_t j = 0; j < sources.size(); j++) {
+                if (sources[j] == parent) {
+                    actors[i].parentIndex = (int16_t)j;
+                    break;
+                }
+            }
+        }
+        const uint32_t ver = kActorBlockVersion;
+        const uint32_t count = (uint32_t)actors.size();
+        out.write((const char*)&ver, sizeof(ver));
+        out.write((const char*)&count, sizeof(count));
+        if (count != 0) {
+            out.write((const char*)actors.data(), (std::streamsize)(count * sizeof(ActorRecord)));
+        }
+    }
     out.close();
 
     SPDLOG_INFO("[SaveAnywhere] Saved '{}' as {} (scene {}{})", name, RelName(path), header.sceneNum,
@@ -497,8 +780,10 @@ bool Overwrite(const std::string& fileName) {
 }
 
 bool Load(const std::string& fileName) {
-    if (gPlayState == nullptr) {
-        SPDLOG_ERROR("[SaveAnywhere] Cannot load outside of gameplay");
+    const char* reason = "";
+    if (!EngineStateIsRestorable(&reason)) {
+        SPDLOG_ERROR("[SaveAnywhere] Cannot load '{}': {}", fileName, reason);
+        NotifySaveAnywhere("can't load here right now");
         return false;
     }
     if (!IsSafeRelative(fileName)) {
@@ -547,6 +832,59 @@ bool Load(const std::string& fileName) {
     if (in) {
         in.read((char*)&cs, sizeof(cs));
         haveCutscene = in.gcount() == (std::streamsize)sizeof(cs) && cs.version == kCutsceneBlockVersion;
+    }
+    // Actor block follows the cutscene block. Only reachable when that block was present and valid, since a
+    // file old enough to lack one predates actor capture entirely.
+    std::vector<ActorRecord> actorRecords;
+    if (haveCutscene) {
+        uint32_t actorVer = 0;
+        uint32_t actorCount = 0;
+        in.read((char*)&actorVer, sizeof(actorVer));
+        const bool gotVer = in.gcount() == (std::streamsize)sizeof(actorVer);
+        in.read((char*)&actorCount, sizeof(actorCount));
+        const bool gotCount = in.gcount() == (std::streamsize)sizeof(actorCount);
+        if (gotVer && gotCount && actorCount != 0 && actorCount <= kMaxCapturedActors &&
+            (actorVer == kActorBlockVersion || actorVer == 1)) {
+            if (actorVer == kActorBlockVersion) {
+                actorRecords.resize(actorCount);
+                in.read((char*)actorRecords.data(), (std::streamsize)(actorCount * sizeof(ActorRecord)));
+                if (in.gcount() != (std::streamsize)(actorCount * sizeof(ActorRecord))) {
+                    SPDLOG_WARN("[SaveAnywhere] '{}' has a truncated actor block; skipping actor restore",
+                                fileName);
+                    actorRecords.clear();
+                }
+            } else {
+                // v1: no parent data. Widen into the current record shape with parentIndex = -1 so these fall
+                // through to the ACTORCAT_BOSS backstop rather than being trusted.
+                std::vector<ActorRecordV1> v1(actorCount);
+                in.read((char*)v1.data(), (std::streamsize)(actorCount * sizeof(ActorRecordV1)));
+                if (in.gcount() != (std::streamsize)(actorCount * sizeof(ActorRecordV1))) {
+                    SPDLOG_WARN("[SaveAnywhere] '{}' has a truncated actor block; skipping actor restore",
+                                fileName);
+                } else {
+                    actorRecords.reserve(actorCount);
+                    for (const auto& o : v1) {
+                        ActorRecord rec = {};
+                        rec.id = o.id;
+                        rec.params = o.params;
+                        rec.x = o.x;
+                        rec.y = o.y;
+                        rec.z = o.z;
+                        rec.rotX = o.rotX;
+                        rec.rotY = o.rotY;
+                        rec.rotZ = o.rotZ;
+                        rec.room = o.room;
+                        rec.category = o.category;
+                        rec.parentIndex = -1;
+                        rec.hadParent = 0;
+                        actorRecords.push_back(rec);
+                    }
+                    SPDLOG_INFO("[SaveAnywhere] '{}' has a v1 actor block ({} records); re-save the spot to "
+                                "capture parent links",
+                                fileName, actorCount);
+                }
+            }
+        }
     }
     in.close();
 
@@ -619,9 +957,14 @@ bool Load(const std::string& fileName) {
     // from this spot behaves identically whether or not the panel is up.
     // Queue the cutscene pointer for reapplication once the scene reload finishes. Cleared first so a load
     // that carries no cutscene can't inherit a stale arm from a previous one.
+    // Called even when the file had no cutscene block at all: `cs` is zeroed in that case, which routes
+    // straight to the default plant so old spots get the same known starting pointer as new ones.
     sPendingCutscene = {};
-    if (haveCutscene) {
-        ArmCutsceneRestore(cs);
+    ArmCutsceneRestore(cs);
+
+    sPendingActors = {};
+    if (!actorRecords.empty()) {
+        ArmActorRestore(std::move(actorRecords), header.sceneNum);
     }
 
     sLoadedNote = note;

@@ -16,7 +16,7 @@ void EnEg_Draw(Actor* thisx, PlayState* play);
 
 void func_809FFDC8(EnEg* this, PlayState* play);
 
-static s32 voided = false;
+s32 voided = false;
 
 static EnEgActionFunc sActionFuncs[] = {
     func_809FFDC8,

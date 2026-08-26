@@ -70,12 +70,12 @@ static u8 sMaskTex8x8[8 * 8] = { { 0 } };
 static u8 sMaskTex8x32[8 * 32] = { { 0 } };
 static u8 sMaskTexLava[LAVA_TEX_WIDTH * LAVA_TEX_HEIGHT] = { { 0 } };
 
-static u32* sLavaFloorModifiedTexRaw = NULL;
-static u32* sLavaWavyTexRaw = NULL;
+u32* sLavaFloorModifiedTexRaw = NULL;
+u32* sLavaWavyTexRaw = NULL;
 static u16 sLavaFloorModifiedTex[LAVA_TEX_SIZE];
 static u16 sLavaWavyTex[LAVA_TEX_SIZE];
 
-static u8 hasRegisteredBlendedHook = 0;
+u8 hasRegisteredBlendedHook = 0;
 
 static InitChainEntry sInitChain[] = {
     ICHAIN_U8(targetMode, 5, ICHAIN_CONTINUE),

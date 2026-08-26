@@ -156,7 +156,7 @@ void func_808FD27C(PlayState* play, Vec3f* position, Vec3f* velocity, f32 scale)
     }
 }
 
-static u8 hasFoundMasterSword;
+u8 hasFoundMasterSword;
 
 void BossGanon2_Init(Actor* thisx, PlayState* play) {
     BossGanon2* this = (BossGanon2*)thisx;

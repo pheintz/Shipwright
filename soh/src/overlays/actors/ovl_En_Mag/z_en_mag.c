@@ -57,7 +57,7 @@ FontType sFontType;
 
 // #endregion
 
-static s16 sDelayTimer = 0;
+s16 sDelayTimer = 0;
 
 void EnMag_Init(Actor* thisx, PlayState* play) {
     EnMag* this = (EnMag*)thisx;

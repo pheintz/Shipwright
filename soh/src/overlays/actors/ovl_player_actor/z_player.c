@@ -407,10 +407,10 @@ void Player_SetPendingFlag(Player* this, PlayState* play) {
 #pragma endregion
 
 // .bss part 1
-static s32 D_80858AA0;
-static s32 sSavedCurrentMask;
+s32 D_80858AA0;
+s32 sSavedCurrentMask;
 static Vec3f sInteractWallCheckResult;
-static Input* sControlInput;
+Input* sControlInput;
 
 // .data
 
@@ -549,22 +549,22 @@ static PlayerAgeProperties sAgeProperties[] = {
 static u32 sNoclipEnabled = false;
 static f32 sControlStickMagnitude = 0.0f;
 static s16 sControlStickAngle = 0;
-static s16 sControlStickWorldYaw = 0;
-static s32 sUpperBodyIsBusy = false; // see `Player_UpdateUpperBody`
-static s32 sFloorType = 0;
-static f32 sWaterSpeedFactor = 1.0f;    // Set to 0.5f in water, 1.0f otherwise. Influences different speed values.
-static f32 sInvWaterSpeedFactor = 1.0f; // Inverse of `sWaterSpeedFactor` (1.0f / sWaterSpeedFactor)
-static u32 sTouchedWallFlags = 0;
-static u32 sConveyorSpeed = 0;
-static s16 sIsFloorConveyor = false;
-static s16 sConveyorYaw = 0;
-static f32 sYDistToFloor = 0.0f;
-static s32 sPrevFloorProperty = 0; // floor property from the previous frame
-static s32 sShapeYawToTouchedWall = 0;
-static s32 sWorldYawToTouchedWall = 0;
-static s16 sFloorShapePitch = 0;
-static s32 sUseHeldItem = false; // When true, the current held item is used. Is reset to false every frame.
-static s32 sHeldItemButtonIsHeldDown = false; // Indicates if the button for the current held item is held down.
+s16 sControlStickWorldYaw = 0;
+s32 sUpperBodyIsBusy = false; // see `Player_UpdateUpperBody`
+s32 sFloorType = 0;
+f32 sWaterSpeedFactor = 1.0f;    // Set to 0.5f in water, 1.0f otherwise. Influences different speed values.
+f32 sInvWaterSpeedFactor = 1.0f; // Inverse of `sWaterSpeedFactor` (1.0f / sWaterSpeedFactor)
+u32 sTouchedWallFlags = 0;
+u32 sConveyorSpeed = 0;
+s16 sIsFloorConveyor = false;
+s16 sConveyorYaw = 0;
+f32 sYDistToFloor = 0.0f;
+s32 sPrevFloorProperty = 0; // floor property from the previous frame
+s32 sShapeYawToTouchedWall = 0;
+s32 sWorldYawToTouchedWall = 0;
+s16 sFloorShapePitch = 0;
+s32 sUseHeldItem = false; // When true, the current held item is used. Is reset to false every frame.
+s32 sHeldItemButtonIsHeldDown = false; // Indicates if the button for the current held item is held down.
 
 static u16 D_8085361C[] = {
     NA_SE_VO_LI_SWEAT,

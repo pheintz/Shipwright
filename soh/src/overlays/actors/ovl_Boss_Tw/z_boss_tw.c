@@ -173,31 +173,37 @@ static InitChainEntry sInitChain[] = {
     ICHAIN_F32(targetArrowOffset, 0, ICHAIN_STOP),
 };
 
-static s8 sEnvType;
-static u8 sGroundBlastType;
-static BossTw* sKotakePtr;
-static BossTw* sKoumePtr;
-static BossTw* sTwinrovaPtr;
-static u8 sShieldFireCharge;
-static u8 sShieldIceCharge;
-static f32 D_8094C854;
-static f32 D_8094C858;
-static u8 sTwinrovaBlastType;
-static u8 sFixedBlastType;
-static u8 sFixedBlatSeq;
-static u8 sFreezeState;
+s8 sEnvType;
+u8 sGroundBlastType;
+// SOH [SaveState] `static` removed so the save state can extern this. Linkage change only -- storage,
+// initialisation and every access in this file are unchanged.
+BossTw* sKotakePtr;
+// SOH [SaveState] `static` removed so the save state can extern this. Linkage change only -- storage,
+// initialisation and every access in this file are unchanged.
+BossTw* sKoumePtr;
+// SOH [SaveState] `static` removed so the save state can extern this. Linkage change only -- storage,
+// initialisation and every access in this file are unchanged.
+BossTw* sTwinrovaPtr;
+u8 sShieldFireCharge;
+u8 sShieldIceCharge;
+f32 D_8094C854;
+f32 D_8094C858;
+u8 sTwinrovaBlastType;
+u8 sFixedBlastType;
+u8 sFixedBlatSeq;
+u8 sFreezeState;
 static Vec3f sShieldHitPos;
-static s16 sShieldHitYaw;
-static u8 sBeamDivertTimer;
-static u8 D_8094C86F;
-static u8 D_8094C870;
-static s16 D_8094C872;
-static s16 D_8094C874;
-static s16 D_8094C876;
-static u8 D_8094C878;
-static s16 D_8094C87A;
-static s16 D_8094C87C;
-static u8 D_8094C87E;
+s16 sShieldHitYaw;
+u8 sBeamDivertTimer;
+u8 D_8094C86F;
+u8 D_8094C870;
+s16 D_8094C872;
+s16 D_8094C874;
+s16 D_8094C876;
+u8 D_8094C878;
+s16 D_8094C87A;
+s16 D_8094C87C;
+u8 D_8094C87E;
 BossTwEffect sTwEffects[150];
 
 void BossTw_AddDotEffect(PlayState* play, Vec3f* initalPos, Vec3f* initalSpeed, Vec3f* accel, f32 scale, s16 args,

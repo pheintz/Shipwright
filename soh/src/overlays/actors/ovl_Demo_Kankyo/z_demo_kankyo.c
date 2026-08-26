@@ -173,9 +173,9 @@ static CutsceneCameraPoint sSparklesCameraPoints[] = {
     { CS_CMD_STOP, 0, 2, 45.0f, { 0xFFF6, 0x002B, 0xFFD4 } },
 };
 
-static s16 D_8098CF80;
-static s16 sRainScale;
-static s16 D_8098CF84;
+s16 D_8098CF80;
+s16 sRainScale;
+s16 D_8098CF84;
 
 void DemoKankyo_SetupAction(DemoKankyo* this, DemoKankyoActionFunc actionFunc) {
     this->actionFunc = actionFunc;

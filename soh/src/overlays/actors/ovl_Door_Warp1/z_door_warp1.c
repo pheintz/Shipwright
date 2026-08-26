@@ -589,7 +589,7 @@ void DoorWarp1_RutoWarpIdle(DoorWarp1* this, PlayState* play) {
     }
 }
 
-static s16 sRutoWarpSubCamId;
+s16 sRutoWarpSubCamId;
 
 void func_80999EE0(DoorWarp1* this, PlayState* play) {
     Vec3f at;

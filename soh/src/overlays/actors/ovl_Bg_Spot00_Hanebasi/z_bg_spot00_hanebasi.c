@@ -39,7 +39,7 @@ const ActorInit Bg_Spot00_Hanebasi_InitVars = {
     NULL,
 };
 
-static f32 sTorchFlameScale = 0.0f;
+f32 sTorchFlameScale = 0.0f;
 
 static InitChainEntry sInitChain[] = {
     ICHAIN_F32(uncullZoneScale, 550, ICHAIN_CONTINUE),

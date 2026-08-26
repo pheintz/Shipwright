@@ -49,7 +49,7 @@ const ActorInit En_Diving_Game_InitVars = {
 };
 
 // used to ensure there's only one instance of this actor.
-static u8 sHasSpawned = false;
+u8 sHasSpawned = false;
 
 static ColliderCylinderInit sCylinderInit = {
     {

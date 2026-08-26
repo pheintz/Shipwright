@@ -496,10 +496,31 @@ extern "C" s32 OTRfunc_8009728C(PlayState* play, RoomContext* roomCtx, s32 roomN
         roomCtx->curRoom.segment = NULL;
         roomCtx->status = 1;
 
-        assert(roomNum < play->numRooms);
-
-        if (roomNum >= play->numRooms)
-            return 0; // UH OH
+        // Out-of-range room numbers are reachable through ordinary vanilla glitch state, not just corruption.
+        // Play_Init takes the room from `respawn[respawnFlag - 1].roomIndex` (z_room.c:575), and every
+        // respawn-class load carries that index across scenes: a Farore's Wind return warps you with
+        // `fw.roomIndex`, which was captured from `respawn[RESPAWN_MODE_DOWN].roomIndex` wherever you cast.
+        // Cast in a many-roomed scene (Lost Woods) and warp into a smaller one -- which is exactly what an FW
+        // wrong warp does -- and the stored index is simply past the end of the destination's room list.
+        //
+        // On N64 that reads whatever follows the room list and carries on; the port cannot do that safely, so
+        // the bail below stands in for it. That guard already makes this recoverable, which left the assert
+        // doing nothing but hard-stopping Debug builds on a state the code handles -- so it is a warning now.
+        // Downgraded rather than deleted: a bad room index still means the room you land in is not the one the
+        // respawn data asked for, which is worth seeing in the log when a warp behaves oddly.
+        // Clamp rather than bail. The old `return 0` left roomCtx half-initialised -- status already 1,
+        // curRoom.num already overwritten, but unk_34 and roomToLoad still pointing at the previous room (or,
+        // on the first load of a scene, at nothing) -- and func_800973FC unconditionally runs
+        // OTRScene_ExecuteCommands on roomToLoad from there. That was a stale-pointer deref waiting to happen;
+        // the assert was only ever hiding it from Debug builds. Room 0 always exists, so loading it keeps the
+        // context coherent and the game running.
+        if (roomNum >= play->numRooms) {
+            SPDLOG_WARN("[Room] Requested room {} but scene {} has only {} room(s); loading room 0 instead. "
+                        "Usually a respawn/Farore's Wind roomIndex carried in from a larger scene.",
+                        roomNum, play->sceneNum, play->numRooms);
+            roomNum = 0;
+            roomCtx->curRoom.num = 0;
+        }
 
         size = play->roomList[roomNum].vromEnd - play->roomList[roomNum].vromStart;
         roomCtx->unk_34 =

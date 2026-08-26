@@ -29,7 +29,7 @@ void func_80AE7FDC(EnRl* this, PlayState* play);
 void func_80AE7D94(EnRl* this, PlayState* play);
 
 static void* D_80AE81A0[] = { object_rl_Tex_003620, object_rl_Tex_003960, object_rl_Tex_003B60 };
-static s32 D_80AE81AC = 0;
+s32 D_80AE81AC = 0;
 
 void EnRl_Destroy(Actor* thisx, PlayState* play) {
     EnRl* this = (EnRl*)thisx;

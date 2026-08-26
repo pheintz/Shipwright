@@ -167,6 +167,61 @@ std::vector<ValueTableElement> valueTable = {
     { "Room ID",            "play->roomCtx.curRoom.num",            "ROOM:",   TYPE_S8,    true,  []() -> void* { return &gPlayState->roomCtx.curRoom.num; },           WHITE },
     { "Entrance ID",        "gSaveContext.entranceIndex",           "ENTR:",   TYPE_S32,   false, []() -> void* { return &gSaveContext.entranceIndex; },                WHITE },
     { "Cutscene ID",        "gSaveContext.cutsceneIndex",           "CUTS:",   TYPE_S32,   false, []() -> void* { return &gSaveContext.cutsceneIndex; },                WHITE },
+    { "Next Cutscene ID",   "gSaveContext.nextCutsceneIndex",       "NCUT:",   TYPE_U16,   false, []() -> void* { return &gSaveContext.nextCutsceneIndex; },            WHITE },
+    // >= 4 (SCENE_LAYER_CUTSCENE_FIRST) means the scene was entered on a cutscene layer. That is one of the
+    // conditions that stops Interface_Update from ever calling func_80083108, so restricted items stay usable
+    // -- the code behind "you can use restricted items after a wrong warp".
+    { "Scene Setup Index",  "gSaveContext.sceneSetupIndex",         "SETU:",   TYPE_S32,   false, []() -> void* { return &gSaveContext.sceneSetupIndex; },              WHITE },
+    // SREG(30). Scales how fast animations advance PER GAME FRAME:
+    //     skelAnime->curFrame += skelAnime->playSpeed * (R_UPDATE_RATE * 0.5f)     (z_skelanime.c)
+    // 3 = normal (1.5 anim frames per game frame), 2 = kaleido, 1 = set during some transitions
+    // (z_play.c:807), restored to 3 when they end. SoH also derives its interpolation target from it:
+    // `int original_fps = 60 / R_UPDATE_RATE` (OTRGlobals.cpp).
+    //
+    // This is the one thing that desyncs an ANIMATION length from a FRAME COUNT. Counters like the blue warp
+    // timer tick once per game frame regardless, so a frame-perfect input still lands; but an animation
+    // measured in game frames gets longer or shorter as this changes. If a death or spin looks the wrong
+    // length against a console reference while every counter matches, read this first.
+    { "Anim Update Rate",   "R_UPDATE_RATE (SREG 30)",              "URATE:",  TYPE_S16,   false, []() -> void* { return &R_UPDATE_RATE; },                             WHITE },
+    // Farore's Wind cast gate. Player_UseItem lets FW through on EITHER of two conditions
+    // (z_player.c, "Handle magic spells"):
+    //   1. FWPT > 0            -- a warp point already exists; fires with no magic check at all
+    //   2. MCAP != 0 && MSTA == 0 (MAGIC_STATE_IDLE) && MAGI >= 12
+    // If neither holds you get NA_SE_SY_ERROR and nothing else, which is indistinguishable from a
+    // missed frame. FWPT is derived at scene init by func_8002FA60 from fw.set (FWST) -- granting the
+    // FW *item* in the save editor sets neither, so a save-editor grant lands on path 2 and needs magic.
+    { "Magic",              "gSaveContext.magic",                   "MAGI:",   TYPE_S8,    false, []() -> void* { return &gSaveContext.magic; },                        WHITE },
+    { "Magic Capacity",     "gSaveContext.magicCapacity",           "MCAP:",   TYPE_S16,   false, []() -> void* { return &gSaveContext.magicCapacity; },                WHITE },
+    { "Magic State",        "gSaveContext.magicState (0=IDLE)",     "MSTA:",   TYPE_S16,   false, []() -> void* { return &gSaveContext.magicState; },                   WHITE },
+    { "FW Set",             "gSaveContext.fw.set",                  "FWST:",   TYPE_S32,   false, []() -> void* { return &gSaveContext.fw.set; },                       WHITE },
+    // The entrance the FW return writes into nextEntranceIndex, and therefore what the pending cutscene layer
+    // offsets. This is what decides where an FW wrong warp lands: destination = gEntranceTable[FWEN + 5] for a
+    // 0xFFF1 warp (Deku / Dodongo), +4 for Jabu's 0xFFF0.
+    // Note it is NOT the entrance of the room you cast in -- Player_Action_808507F4 copies it from
+    // respawn[RESPAWN_MODE_DOWN].entranceIndex, i.e. the void-out respawn entrance in effect at cast time.
+    { "FW Entrance",        "gSaveContext.fw.entranceIndex",        "FWEN:",   TYPE_S32,   false, []() -> void* { return &gSaveContext.fw.entranceIndex; },             WHITE },
+    { "FW Warp Point",      "respawn[RESPAWN_MODE_TOP].data",       "FWPT:",   TYPE_S8,    false, []() -> void* { return &gSaveContext.respawn[RESPAWN_MODE_TOP].data; }, WHITE },
+    // Whether the button FW is equipped on is currently dimmed. This is the boss-room restriction, and it is
+    // enforced in the C_BTN_ITEM macro (macros.h) -- a dimmed button makes Player_GetItemOnButton hand back
+    // ITEM_NONE, so Player_UseItem is never reached and the press does nothing at all (not even an error sfx).
+    //   0 = BTN_ENABLED (usable)   0xFF = BTN_DISABLED (dimmed)   0xFE = FW not on any button
+    // func_80083108 is what re-dims it, and Interface_Update only calls it when ALL of these hold:
+    //   pauseCtx.state == 0, sceneSetupIndex < 4, msgMode == MSGMODE_NONE, gameOverCtx inactive
+    // plus func_80083108's own gate, cutsceneIndex < 0xFFF0. Any one of those failing leaves the button as
+    // the pause menu left it -- which is the window this trick lives in. Watch FWBT flip 0 -> 255 to see the
+    // exact frame it closes; MSGM staying non-zero is what holds it open.
+    { "FW Button Status",   "buttonStatus[FW slot]",                "FWBT:",   TYPE_U8,    false, []() -> void* {
+        static u8 status;
+        status = 0xFE;
+        for (size_t i = 0; i < ARRAY_COUNT(gSaveContext.equips.buttonItems); i++) {
+            if (gSaveContext.equips.buttonItems[i] == ITEM_FARORES_WIND) {
+                status = gSaveContext.buttonStatus[i];
+                break;
+            }
+        }
+        return &status;
+    }, WHITE },
+    { "Message Mode",       "play->msgCtx.msgMode (0=NONE)",        "MSGM:",   TYPE_U8,    true,  []() -> void* { return &gPlayState->msgCtx.msgMode; },                 WHITE },
     // Rendered as a string: segment is a host pointer (8 bytes on x64), so a TYPE_U32 read would show only
     // the truncated low half. Note that Play_Init's func_8006450C resets csCtx.state and unk_0C but NOT
     // segment -- it keeps whatever was in the recycled PlayState memory, which is what the row below relies on.
@@ -402,6 +457,58 @@ void ValueViewerWindow::DrawElement() {
     UIWidgets::PopStyleCheckbox();
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Activates Link X/Y/Z and model rotation, printed at column 3 (rows 7+).");
+    }
+
+    // One-click toggle for the Farore's Wind / blue-warp wrong-warp setup. Ordered the way the trick fails, so
+    // the first row that reads wrong is the thing to fix:
+    //
+    //   FWBT  0 = the FW button is live, 255 = dimmed by the boss-room restriction. A dimmed button makes
+    //         C_BTN_ITEM hand back ITEM_NONE, so the press does nothing at all -- no animation, no error sfx.
+    //         This is the row that looks identical to a missed frame, and it is usually the real cause.
+    //   MSGM  msgMode. Non-zero (a textbox open) is one of the things that stops func_80083108 re-dimming,
+    //         so it is what holds the window open once FW is up.
+    //   PAUSE pause state, for counting the unpause frames the window is measured in.
+    //   FWPT  respawn[TOP].data. > 0 takes the textbox path (what this trick wants); <= 0 casts instead.
+    //   FWST  fw.set.
+    //   NCUT  nextCutsceneIndex. 0xFFF1 once the blue warp arms, 0 if the event flag or a cutscene-skip
+    //         enhancement ate it, 0xFFEF if the warp has not fired yet.
+    //   CUTS  cutsceneIndex. >= 0xFFF0 also disables the re-dimmer (func_80083108's own gate).
+    //   SETU  sceneSetupIndex. >= 4 disables it too.
+    //   BWT/BWTGT, ENTR, MAGI round out the timing and the entrance the warp resolves against.
+    static bool showFaroresWarp = false;
+    UIWidgets::PushStyleCheckbox(THEME_COLOR);
+    if (ImGui::Checkbox("Show Farore's Wind / wrong warp values", &showFaroresWarp)) {
+        const char* fwNames[] = {
+            "FW Button Status", "Message Mode",   "Pause State",      "FW Warp Point",
+            "FW Set",           "FW Entrance",      "Next Cutscene ID", "Cutscene ID",
+            "Scene Setup Index","Anim Update Rate",
+            "Blue Warp Timer",  "Blue Warp Target", "Entrance ID",    "Magic",
+        };
+        uint32_t fy = 7;
+        for (const char* nm : fwNames) {
+            for (auto& el : valueTable) {
+                if (std::string(el.name) == nm) {
+                    el.isActive = showFaroresWarp;
+                    el.isPrinted = showFaroresWarp;
+                    if (showFaroresWarp) {
+                        el.x = 25; // right of the positional column so both can be up at once
+                        el.y = fy;
+                    }
+                    break;
+                }
+            }
+            fy++;
+        }
+        if (showFaroresWarp) {
+            CVarSetInteger(CVAR_NAME, 1); // on-screen printing must be on for these to appear
+            CVarSave();
+        }
+    }
+    UIWidgets::PopStyleCheckbox();
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Activates the 12 values behind the FW blue-warp setup (button restriction, message "
+                          "mode, pause state, FW point, cutscene indices, warp timer), printed at column 25 "
+                          "(rows 7+). Read top-down: the first row that looks wrong is the cause.");
     }
 
     // --- Cutscene pointer injection (wrong-warp research) ---

@@ -109,7 +109,7 @@ static s32 sUnused = 0;
 
 #include "z_en_ru1_cutscene_data.c" EARLY
 
-static u32 D_80AF1938 = 0;
+u32 D_80AF1938 = 0;
 
 static EnRu1ActionFunc sActionFuncs[] = {
     func_80AEC0B4, func_80AEC100, func_80AEC130, func_80AEC17C, func_80AEC1D4, func_80AEC244, func_80AEC2C0,

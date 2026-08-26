@@ -194,11 +194,13 @@ void BgSpot06Objects_Init(Actor* thisx, PlayState* play) {
     }
 }
 
-static u8 actionCounter = 0;   // Used to perform some actions on subsequent frames
-static s8 waterMovement = 0;   // Used to control the water change direction
-static u8 switchPressed = 0;   // Used to track when the water fill switch is pressed/depressed
-static u8 prevSwitchState = 0; // Used to track the previous state of the water fill switch
-static Actor* lakeControlFloorSwitch;
+u8 actionCounter = 0;   // Used to perform some actions on subsequent frames
+s8 waterMovement = 0;   // Used to control the water change direction
+u8 switchPressed = 0;   // Used to track when the water fill switch is pressed/depressed
+u8 prevSwitchState = 0; // Used to track the previous state of the water fill switch
+// SOH [SaveState] `static` removed so the save state can extern this. Linkage change only -- storage,
+// initialisation and every access in this file are unchanged.
+Actor* lakeControlFloorSwitch;
 
 void BgSpot06Objects_Destroy(Actor* thisx, PlayState* play) {
     BgSpot06Objects* this = (BgSpot06Objects*)thisx;

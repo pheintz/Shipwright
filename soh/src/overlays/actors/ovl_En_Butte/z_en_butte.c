@@ -97,8 +97,8 @@ void EnButte_SelectFlightParams(EnButte* this, EnButteFlightParams* flightParams
     this->timer = Rand_S16Offset(flightParams->minTime, flightParams->maxTime);
 }
 
-static f32 sTransformationEffectScale = 0.0f;
-static s16 sTransformationEffectAlpha = 0;
+f32 sTransformationEffectScale = 0.0f;
+s16 sTransformationEffectAlpha = 0;
 
 void EnButte_ResetTransformationEffect(void) {
     sTransformationEffectScale = 0.0f;

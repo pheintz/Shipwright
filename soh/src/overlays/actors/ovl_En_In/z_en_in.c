@@ -477,7 +477,7 @@ void func_80A79C78(EnIn* this, PlayState* play) {
     Interface_ChangeAlpha(2);
 }
 
-static s32 D_80A7B998 = 0;
+s32 D_80A7B998 = 0;
 
 void EnIn_Init(Actor* thisx, PlayState* play) {
     EnIn* this = (EnIn*)thisx;

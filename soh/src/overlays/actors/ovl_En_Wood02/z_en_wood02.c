@@ -95,9 +95,9 @@ static Gfx* D_80B3BF70[] = {
     object_wood02_DL_000700,
 };
 
-static f32 sSpawnCos;
+f32 sSpawnCos;
 
-static f32 sSpawnSin;
+f32 sSpawnSin;
 
 s32 EnWood02_SpawnZoneCheck(EnWood02* this, PlayState* play, Vec3f* pos) {
     f32 phi_f12;

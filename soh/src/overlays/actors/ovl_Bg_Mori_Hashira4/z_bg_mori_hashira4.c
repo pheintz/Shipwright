@@ -43,7 +43,7 @@ static InitChainEntry sInitChain[] = {
 
 static Gfx* sDisplayLists[] = { gMoriHashiraPlatformsDL, gMoriHashiraGateDL };
 
-static s16 sUnkTimer; // seems to be unused
+s16 sUnkTimer; // seems to be unused
 
 void BgMoriHashira4_SetupAction(BgMoriHashira4* this, BgMoriHashira4ActionFunc actionFunc) {
     this->actionFunc = actionFunc;

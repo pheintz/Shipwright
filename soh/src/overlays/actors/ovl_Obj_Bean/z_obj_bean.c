@@ -71,7 +71,7 @@ void ObjBean_WaitForStepOff(ObjBean* this, PlayState* play);
 #define BEAN_STATE_BEEN_WATERED (1 << 6)
 #define BEAN_STATE_PLAYER_ON_TOP (1 << 7)
 
-static ObjBean* D_80B90E30 = NULL;
+ObjBean* D_80B90E30 = NULL;
 
 const ActorInit Obj_Bean_InitVars = {
     ACTOR_OBJ_BEAN,

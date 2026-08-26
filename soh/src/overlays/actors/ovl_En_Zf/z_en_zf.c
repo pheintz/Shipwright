@@ -206,7 +206,7 @@ static InitChainEntry sInitChain[] = {
 
 static AnimationHeader* sHoppingAnims[] = { &gZfHopCrouchingAnim, &gZfHopLeapingAnim, &gZfHopLandingAnim };
 
-static s32 D_80B4AB30; // Set to 0 and incremented in EnZf_HopAway, but not actually used
+s32 D_80B4AB30; // Set to 0 and incremented in EnZf_HopAway, but not actually used
 
 void EnZf_SetupAction(EnZf* this, EnZfActionFunc actionFunc) {
     this->actionFunc = actionFunc;

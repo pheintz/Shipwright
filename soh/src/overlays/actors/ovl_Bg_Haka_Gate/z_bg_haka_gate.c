@@ -47,11 +47,11 @@ void BgHakaGate_GateOpen(BgHakaGate* this, PlayState* play);
 void BgHakaGate_SkullOfTruth(BgHakaGate* this, PlayState* play);
 void BgHakaGate_FalseSkull(BgHakaGate* this, PlayState* play);
 
-static s16 sSkullOfTruthRotY = 0x100;
+s16 sSkullOfTruthRotY = 0x100;
 static u8 sBgPoEventPuzzleState = 1;
-static f32 sStatueDistToPlayer = 0;
+f32 sStatueDistToPlayer = 0;
 
-static s16 sStatueRotY;
+s16 sStatueRotY;
 
 const ActorInit Bg_Haka_Gate_InitVars = {
     ACTOR_BG_HAKA_GATE,

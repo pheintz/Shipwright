@@ -143,7 +143,7 @@ const ActorInit Fishing_InitVars = {
 
 static f32 sStormStrength = 0.0f;
 
-static u8 sStormStrengthTarget = 0;
+u8 sStormStrengthTarget = 0;
 
 static f32 sFishingStormShade = 0.0f;
 
@@ -151,20 +151,20 @@ static Vec3f sFishingStormSfxPos = { 0.0f, 0.0f, 0.0f };
 
 static f32 sStormSfxFreqScale = 0.0f;
 
-static u8 sSinkingLureLocation = 0;
+u8 sSinkingLureLocation = 0;
 
 /// Weight of caught fish.
-static f32 sFishOnHandLength = 0.0f;
+f32 sFishOnHandLength = 0.0f;
 
-static u8 sIsRodVisible = true;
+u8 sIsRodVisible = true;
 
-static u16 sFishLengthToWeigh = 0;
+u16 sFishLengthToWeigh = 0;
 
-static u8 sFishingCaughtTextDelay = 0;
+u8 sFishingCaughtTextDelay = 0;
 
-static s32 sFishingTimePlayed = 0;
+s32 sFishingTimePlayed = 0;
 
-static s16 sOwnerTheftTimer = 0;
+s16 sOwnerTheftTimer = 0;
 
 typedef enum {
     /* 0x00 */ FS_OWNER_BALD,
@@ -172,30 +172,30 @@ typedef enum {
     /* 0x02 */ FS_OWNER_HAIR
 } FishingOwnerHair;
 
-static u8 sOwnerHair = FS_OWNER_BALD;
-static u8 sIsOwnersHatHooked = false; // hat is on fishing hook
-static u8 sIsOwnersHatSunk = false;   // hat is sinking into pond.
+u8 sOwnerHair = FS_OWNER_BALD;
+u8 sIsOwnersHatHooked = false; // hat is on fishing hook
+u8 sIsOwnersHatSunk = false;   // hat is sinking into pond.
 
-static s16 sRodCastState = 0;
+s16 sRodCastState = 0;
 
 static Vec3f sFishMouthOffset = { 500.0f, 500.0f, 0.0f };
 
-static u8 D_80B7A6A4 = 0;
+u8 D_80B7A6A4 = 0;
 
 static f32 sRodBendRotY = 0.0f;
 static f32 D_80B7A6AC = 0.0f;
-static f32 D_80B7A6B0 = 0.0f;
-static f32 D_80B7A6B4 = 0.0f;
+f32 D_80B7A6B0 = 0.0f;
+f32 D_80B7A6B4 = 0.0f;
 static f32 D_80B7A6B8 = 0.0f;
 static f32 D_80B7A6BC = 0.0f;
 static f32 D_80B7A6C0 = 0.0f;
 
-static s16 sStickAdjXPrev = 0;
-static s16 sStickAdjYPrev = 0;
+s16 sStickAdjXPrev = 0;
+s16 sStickAdjYPrev = 0;
 
-static u8 sFishingPlayerCinematicState = 0;
-static u8 sFishingCinematicTimer = 0;
-static u8 sSinkingLureFound = false;
+u8 sFishingPlayerCinematicState = 0;
+u8 sFishingCinematicTimer = 0;
+u8 sSinkingLureFound = false;
 
 static ColliderJntSphElementInit sJntSphElementsInit[12] = {
     {
@@ -345,89 +345,93 @@ static ColliderJntSphInit sJntSphInit = {
     sJntSphElementsInit,
 };
 
-static f32 sFishGroupVar = 0.0f;
+f32 sFishGroupVar = 0.0f;
 
 static Vec3f sZeroVec = { 0.0f, 0.0f, 0.0f };
 static Vec3f sUnusedVec = { 0.0f, 0.0f, 2000.0f };
 
-static Fishing* sFishingMain;
-static u8 sReelLock;
-static u8 sLinkAge;
-static u8 sFishingFoggy;
-static u8 sStormChanceTimer;
-static f32 sFishingRecordLength;
-static u8 sFishOnHandIsLoach;
-static u8 sFishGameNumber; // increments for each purchased play. effects weather
-static u8 sLureCaughtWith;
-static s16 sFishFightTime;
-static u8 sPondOwnerTextIdIndex;
-static u16 sFishesCaught;
-static u16 sFishingCaughtTextId;
-static s8 sLureCameraZoomLevel;
+// SOH [SaveState] `static` removed so the save state can extern this. Linkage change only -- storage,
+// initialisation and every access in this file are unchanged.
+Fishing* sFishingMain;
+u8 sReelLock;
+u8 sLinkAge;
+u8 sFishingFoggy;
+u8 sStormChanceTimer;
+f32 sFishingRecordLength;
+u8 sFishOnHandIsLoach;
+u8 sFishGameNumber; // increments for each purchased play. effects weather
+u8 sLureCaughtWith;
+s16 sFishFightTime;
+u8 sPondOwnerTextIdIndex;
+u16 sFishesCaught;
+u16 sFishingCaughtTextId;
+s8 sLureCameraZoomLevel;
 static Vec3f sOwnerHeadPos;
 static Vec3s sEffOwnersHatRot;
-static u8 sLureMoveDelay; // a small delay between the lure hitting the water, and being able to reel.
-static s16 sRumbleDelay;
-static s16 sFishingMusicDelay;
-static Fishing* sFishingHookedFish;
-static s16 sFishingPlayingState;
-static s16 sLureTimer; // AND'd for various effects/checks
-static s16 D_80B7E0B0;
-static s16 D_80B7E0B2;
-static s16 sRodCastTimer; // used for the inital line casting
-static u8 sLureEquipped;
+u8 sLureMoveDelay; // a small delay between the lure hitting the water, and being able to reel.
+s16 sRumbleDelay;
+s16 sFishingMusicDelay;
+// SOH [SaveState] `static` removed so the save state can extern this. Linkage change only -- storage,
+// initialisation and every access in this file are unchanged.
+Fishing* sFishingHookedFish;
+s16 sFishingPlayingState;
+s16 sLureTimer; // AND'd for various effects/checks
+s16 D_80B7E0B0;
+s16 D_80B7E0B2;
+s16 sRodCastTimer; // used for the inital line casting
+u8 sLureEquipped;
 static Vec3f sLurePos;
 static Vec3f sLureDrawPos;
 static Vec3f sLureRot;
 static Vec3f sLurePosDelta;
 static Vec3f sLureCastDelta;
-static f32 sLure1Rotate; // lure type 1 is programmed to change this.
-static f32 sLurePosZOffset;
-static f32 sLureRotXTarget;
-static f32 sLureRotXStep;
-static s8 D_80B7E114;
-static s16 sRodPullback; // holding A+Down to keep the fish on line
-static u8 D_80B7E118;
-static f32 sRodReelingSpeed;
-static u8 sWiggleAttraction;
-static s16 sLureBitTimer;
-static u8 sLineHooked;
+f32 sLure1Rotate; // lure type 1 is programmed to change this.
+f32 sLurePosZOffset;
+f32 sLureRotXTarget;
+f32 sLureRotXStep;
+s8 D_80B7E114;
+s16 sRodPullback; // holding A+Down to keep the fish on line
+u8 D_80B7E118;
+f32 sRodReelingSpeed;
+u8 sWiggleAttraction;
+s16 sLureBitTimer;
+u8 sLineHooked;
 static Vec3f sLureLineSegPosDelta;
-static f32 sLureWiggleRotYTarget;
-static f32 sLureWigglePosY;
+f32 sLureWiggleRotYTarget;
+f32 sLureWigglePosY;
 static s16 sLureWiggleRotY;
-static f32 sLureWiggleSign; // +/-1.0f
-static f32 sRodLineSpooled; // 200 represents the full spool.
-static f32 D_80B7E148;
-static f32 sFishingLineScale;
-static s16 D_80B7E150;
-static f32 sReelLinePosStep;
+f32 sLureWiggleSign; // +/-1.0f
+f32 sRodLineSpooled; // 200 represents the full spool.
+f32 D_80B7E148;
+f32 sFishingLineScale;
+s16 D_80B7E150;
+f32 sReelLinePosStep;
 static Vec3f sRodTipPos;
 static Vec3f sReelLinePos[LINE_SEG_COUNT];
 static Vec3f sReelLineRot[LINE_SEG_COUNT];
 static Vec3f sReelLineUnk[LINE_SEG_COUNT];
 static Vec3f sLureHookRefPos[2];
 static f32 sLureHookRotY[2];
-static u8 sRodHitTimer; // brief timer for bending rod when line is snapped
+u8 sRodHitTimer; // brief timer for bending rod when line is snapped
 static Vec3f sSinkingLurePos[SINKING_LURE_SEG_COUNT];
-static s16 sSinkingLureSegmentIndex;
+s16 sSinkingLureSegmentIndex;
 static f32 sProjectedW;
 static Vec3f sCameraEye;
 static Vec3f sCameraAt;
-static s16 sSubCamId;
-static f32 sCatchCamX;
-static f32 sSubCamVelFactor;
-static f32 D_80B7FED0;
+s16 sSubCamId;
+f32 sCatchCamX;
+f32 sSubCamVelFactor;
+f32 D_80B7FED0;
 static Vec3f sSinkingLureBasePos;
-static f32 sSinkingLureHeldY; // the lure going to its mark when being held up.
+f32 sSinkingLureHeldY; // the lure going to its mark when being held up.
 static s32 sRandSeed0;
 static s32 sRandSeed1;
 static s32 sRandSeed2;
 static FishingProp sPondProps[POND_PROP_COUNT];
 static FishingGroupFish sGroupFishes[GROUP_FISH_COUNT];
-static f32 sFishGroupAngle1;
-static f32 sFishGroupAngle2;
-static f32 sFishGroupAngle3;
+f32 sFishGroupAngle1;
+f32 sFishGroupAngle2;
+f32 sFishGroupAngle3;
 static FishingEffect sFishingEffects[FISHING_EFFECT_COUNT];
 static Vec3f sStreamSoundProjectedPos;
 static s16 sFishOnHandParams;

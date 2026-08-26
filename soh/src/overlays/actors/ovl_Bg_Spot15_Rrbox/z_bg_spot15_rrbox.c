@@ -23,7 +23,7 @@ void func_808B44B8(BgSpot15Rrbox* this, PlayState* play);
 void func_808B4178(BgSpot15Rrbox* this, PlayState* play);
 void func_808B44CC(BgSpot15Rrbox* this, PlayState* play);
 
-static s16 D_808B4590 = 0;
+s16 D_808B4590 = 0;
 
 const ActorInit Bg_Spot15_Rrbox_InitVars = {
     ACTOR_BG_SPOT15_RRBOX,

@@ -34,9 +34,9 @@ void EnFish_Unique_SetupSwimIdle(EnFish* this);
 void EnFish_Unique_SwimIdle(EnFish* this, PlayState* play);
 
 // Used in the cutscene functions
-static Actor* D_80A17010 = NULL;
-static f32 D_80A17014 = 0.0f;
-static f32 D_80A17018 = 0.0f;
+Actor* D_80A17010 = NULL;
+f32 D_80A17014 = 0.0f;
+f32 D_80A17018 = 0.0f;
 
 static ColliderJntSphElementInit sJntSphElementsInit[1] = {
     {

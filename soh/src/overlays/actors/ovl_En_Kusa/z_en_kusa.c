@@ -36,10 +36,10 @@ void EnKusa_DoNothing(EnKusa* this, PlayState* play);
 void EnKusa_UprootedWaitRegrow(EnKusa* this, PlayState* play);
 void EnKusa_Regrow(EnKusa* this, PlayState* play);
 
-static s16 rotSpeedXtarget = 0;
-static s16 rotSpeedX = 0;
-static s16 rotSpeedYtarget = 0;
-static s16 rotSpeedY = 0;
+s16 rotSpeedXtarget = 0;
+s16 rotSpeedX = 0;
+s16 rotSpeedYtarget = 0;
+s16 rotSpeedY = 0;
 
 const ActorInit En_Kusa_InitVars = {
     ACTOR_EN_KUSA,
