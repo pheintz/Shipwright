@@ -676,3 +676,27 @@ extern "C" s32 sWorldYawToTouchedWall;
 extern "C" s16 sFloorShapePitch;
 extern "C" s32 sUseHeldItem;
 extern "C" s32 sHeldItemButtonIsHeldDown;
+
+// The light list's out-of-heap ends. sLightsBuffer (the node pool) is snapshotted and lightCtx.listHead rides
+// inside PlayState, so the list itself restores -- but these six globals hold the pool from the outside and do
+// not. A LightNode* left pointing at whatever the present-tense code allocated makes the next
+// LightContext_RemoveLight (z_kankyo.c:2205, and the Farore's Wind pointer light) unlink the wrong slot, which
+// leaves a node whose `info` is garbage. Lights_BindAll then walks it and derefs info->type: an access
+// violation in Play_Draw roughly half a second after a load, on no particular frame.
+//
+// The FW pointer light is live for anyone with fw.set, and the game-over pair is created on every death, so
+// both paths are hot in normal play. LightInfo is { u8 type; LightParams params; } -- pointer-free and
+// compiler-sized, so it copies by value safely; the nodes are void* like every other cross-object pointer here.
+extern "C" LightInfo D_8015BC00;        // Farore's Wind pointer light info
+extern "C" void* D_8015BC10;            // ...and its node
+extern "C" s32 D_8015BC14;
+extern "C" f32 D_8015BC18;
+extern "C" void* sNGameOverLightNode;
+extern "C" LightInfo sNGameOverLightInfo;
+extern "C" void* sSGameOverLightNode;
+extern "C" LightInfo sSGameOverLightInfo;
+
+// Handle into a pool the snapshot restores, held from outside it -- the same shape as the light nodes above.
+// sQuakeRequest[]/sQuakeRequestCount are captured, but the index naming the entry is not, so a restore leaves
+// z_demo.c's Quake_RemoveFromIdx(sQuakeIndex) cancelling whatever slot the present-tense code happened to take.
+extern "C" s16 sQuakeIndex;

@@ -111,7 +111,7 @@ std::shared_ptr<SohMenu> GetSohMenu() {
 }
 
 std::vector<std::shared_ptr<Ship::GuiWindow>> GetAllGuiWindows() {
-    auto gui = Ship::Context::GetRawInstance()->GetWindow()->GetGui();
+    auto gui = Ship::Context::GetInstance()->GetWindow()->GetGui();
     return {
         mConsoleWindow,
         mStatsWindow,
@@ -133,8 +133,6 @@ std::vector<std::shared_ptr<Ship::GuiWindow>> GetAllGuiWindows() {
         mCheckTrackerSettingsWindow,
         mEntranceTrackerWindow,
         mEntranceTrackerSettingsWindow,
-        mHintTrackerWindow,
-        mHintTrackerSettingsWindow,
         mItemTrackerWindow,
         mItemTrackerSettingsWindow,
         mTimeSplitWindow,

@@ -16,6 +16,12 @@ Three checks, each targeting a bug class that has actually bitten this system:
             real x64 struct held four 8-byte pointers. Typedef aliases (s16/int16_t, f32/float) are
             equivalent and not reported. Object pointers declared void* are deliberate and not reported.
 
+  handles   The crash-shaped subset of `coverage`: a global holding a HANDLE (pointer or index) into a pool
+            the snapshot restores, while the handle itself is not captured. The pool rolls back, the handle
+            does not, and the next structural operation through it -- an unlink, a remove -- hits the wrong
+            slot. That is the Lights_BindAll null-deref (a stale LightNode* made LightContext_RemoveLight
+            unlink a live node) and the sQuakeIndex case. These crash; plain uncaptured scalars only drift.
+
   coverage  File-scope variables in the decomp that are written at runtime but not captured. These are the
             out-of-heap globals a heap memcpy cannot restore -- the root cause behind the Bongo Bongo null
             deref, the system-arena corruption and the Barinade sub-camera crash.
@@ -151,6 +157,33 @@ def check_types(decls):
     return bad
 
 
+# Calls that hand back a handle into a pool the snapshot restores. A global assigned from one of these must be
+# captured alongside the pool, or a restore desynchronises the two.
+HANDLE_SOURCES = ('Quake_Add', 'LightContext_InsertLight', 'Play_CreateSubCamera', 'OnePointCutscene_Init',
+                  'Effect_Add', 'Camera_Create')
+
+
+def check_handles(decls):
+    """Globals holding a handle into a restored pool, not themselves captured."""
+    cpp = io.open(CPP, encoding='utf-8').read()
+    inc = io.open(INC, encoding='utf-8').read()
+    captured = (set(re.findall(r'\b(\w+)_copy\b', cpp))
+                | set(re.findall(r'extern "C"[^;]*?\b(\w+)\s*(?:\[|;)', inc)))
+    names = {nm for nm, ds in decls.items()}
+    pat = re.compile(r'^\s*([A-Za-z_]\w*)\s*=\s*(' + '|'.join(HANDLE_SOURCES) + r')\w*\s*\(')
+    bad = []
+    for f in glob.glob(os.path.join(SRC, '**/*.c'), recursive=True):
+        rel = os.path.relpath(f, ROOT).replace(BS, '/')
+        for i, line in enumerate(io.open(f, encoding='utf-8', errors='ignore')):
+            m = pat.match(line)
+            if m and m.group(1) in names and m.group(1) not in captured:
+                bad.append((rel, i + 1, m.group(1), m.group(2)))
+    print('[handles] %d global(s) hold an uncaptured handle into a restored pool' % len(bad))
+    for rel, ln, nm, src in bad:
+        print('    %-30s:%-5d %-26s <- %s()' % (rel, ln, nm, src))
+    return len(bad)
+
+
 def check_coverage(decls):
     cpp = io.open(CPP, encoding='utf-8').read()
     inc = io.open(INC, encoding='utf-8').read()
@@ -186,6 +219,8 @@ if __name__ == '__main__':
     rc = check_symmetry()
     print()
     rc += check_types(d)
+    print()
+    rc += check_handles(d)
     print()
     check_coverage(d)
     sys.exit(1 if rc else 0)

@@ -276,6 +276,18 @@ typedef struct SaveStateInfo {
     void* sFishingHookedFish_copy;
     void* lakeControlFloorSwitch_copy;
 
+    // Light-list globals -- see savestates_extern.inc. Restoring the node pool without these leaves stale
+    // LightNode pointers that unlink the wrong slot on the next remove.
+    LightInfo D_8015BC00_copy;
+    void* D_8015BC10_copy;
+    s32 D_8015BC14_copy;
+    f32 D_8015BC18_copy;
+    void* sNGameOverLightNode_copy;
+    LightInfo sNGameOverLightInfo_copy;
+    void* sSGameOverLightNode_copy;
+    LightInfo sSGameOverLightInfo_copy;
+    s16 sQuakeIndex_copy;
+
     // Bulk overlay statics -- see the matching block in savestates_extern.inc for how these were selected and
     // why every one of them is a primitive or a void*.
     // z_bg_haka_gate.c
@@ -758,6 +770,8 @@ class SaveState {
 
     void SaveHeapRoots(void);
     void LoadHeapRoots(void);
+
+    void ValidateRestoredState(void);
 };
 
 SaveStateMgr::SaveStateMgr() : currentSlot(0) {
@@ -1893,6 +1907,15 @@ void SaveState::LoadAudioGlobals(void) {
 }
 
 void SaveState::SaveEngineGlobals(void) {
+    info->D_8015BC00_copy = D_8015BC00;
+    info->D_8015BC10_copy = D_8015BC10;
+    info->D_8015BC14_copy = D_8015BC14;
+    info->D_8015BC18_copy = D_8015BC18;
+    info->sNGameOverLightNode_copy = sNGameOverLightNode;
+    info->sNGameOverLightInfo_copy = sNGameOverLightInfo;
+    info->sSGameOverLightNode_copy = sSGameOverLightNode;
+    info->sSGameOverLightInfo_copy = sSGameOverLightInfo;
+    info->sQuakeIndex_copy = sQuakeIndex;
     memcpy(info->sQuakeRequest_copy, sQuakeRequest, sizeof(info->sQuakeRequest_copy));
     info->sQuakeRequestCount_copy = sQuakeRequestCount;
     info->D_80126250_copy = D_80126250;
@@ -1906,6 +1929,15 @@ void SaveState::SaveEngineGlobals(void) {
 }
 
 void SaveState::LoadEngineGlobals(void) {
+    D_8015BC00 = info->D_8015BC00_copy;
+    D_8015BC10 = info->D_8015BC10_copy;
+    D_8015BC14 = info->D_8015BC14_copy;
+    D_8015BC18 = info->D_8015BC18_copy;
+    sNGameOverLightNode = info->sNGameOverLightNode_copy;
+    sNGameOverLightInfo = info->sNGameOverLightInfo_copy;
+    sSGameOverLightNode = info->sSGameOverLightNode_copy;
+    sSGameOverLightInfo = info->sSGameOverLightInfo_copy;
+    sQuakeIndex = info->sQuakeIndex_copy;
     memcpy(sQuakeRequest, info->sQuakeRequest_copy, sizeof(info->sQuakeRequest_copy));
     sQuakeRequestCount = info->sQuakeRequestCount_copy;
     D_80126250 = info->D_80126250_copy;
@@ -2242,6 +2274,134 @@ bool SaveState::Save(void) {
     return true;
 }
 
+// Walk the structures a restore is most likely to leave inconsistent and say so in the log. This exists because
+// the failure mode of this system is not a clean fault: a handle that survives a restore while its pool rolls
+// back makes some later unlink write through a stale pointer, and the process dies in Play_Draw with no
+// CrashHandler line at all (logging is flushed, so a missing tail means the handler never ran). Two of this
+// session's three crashes looked like that.
+//
+// Everything here is bounded and null-checked before any dereference -- a validator that faults while checking
+// for faults is worse than no validator. Nothing is repaired, only reported: a silent wrong value is the bug
+// worth knowing about, and papering over it would hide the next one.
+void SaveState::ValidateRestoredState(void) {
+    if (gPlayState == nullptr) {
+        return;
+    }
+    int problems = 0;
+
+    // Light list. The node pool and lightCtx.listHead both restore, but the globals holding nodes from outside
+    // the heap did not until recently; a stale one makes LightContext_RemoveLight unlink a live node, and
+    // Lights_BindAll then derefs a garbage info->type. Bounded so a cycle reports instead of hanging.
+    {
+        const LightNode* first = &sLightsBuffer.buf[0];
+        const LightNode* last = &sLightsBuffer.buf[LIGHTS_BUFFER_SIZE - 1];
+        LightNode* node = gPlayState->lightCtx.listHead;
+        int steps = 0;
+        while (node != nullptr) {
+            if (++steps > LIGHTS_BUFFER_SIZE) {
+                SPDLOG_ERROR("[SaveState] Light list did not terminate within {} nodes -- cycle or corruption",
+                             LIGHTS_BUFFER_SIZE);
+                problems++;
+                break;
+            }
+            if (node < first || node > last) {
+                SPDLOG_ERROR("[SaveState] Light node {} is outside sLightsBuffer", (void*)node);
+                problems++;
+                break;
+            }
+            if (node->info == nullptr) {
+                SPDLOG_ERROR("[SaveState] Light node {} has a null info", (void*)node);
+                problems++;
+                break;
+            }
+            if (node->info->type > LIGHT_POINT_GLOW) {
+                SPDLOG_ERROR("[SaveState] Light node {} has info->type {} (valid is 0..{}) -- Lights_BindAll "
+                             "would index its bindFuncs table out of range",
+                             (void*)node, (int)node->info->type, (int)LIGHT_POINT_GLOW);
+                problems++;
+                break;
+            }
+            node = node->next;
+        }
+    }
+
+    // Room index. Play_Init takes this from respawn data, which crosses scenes freely; a value past the
+    // destination's room list is what the Room_AllocateAndLoad clamp now absorbs.
+    if (gPlayState->numRooms > 0 &&
+        (gPlayState->roomCtx.curRoom.num < 0 || gPlayState->roomCtx.curRoom.num >= gPlayState->numRooms)) {
+        SPDLOG_ERROR("[SaveState] curRoom.num {} out of range for scene {} ({} room(s))",
+                     gPlayState->roomCtx.curRoom.num, gPlayState->sceneNum, gPlayState->numRooms);
+        problems++;
+    }
+
+    // Allocator roots. The arena's contents ride inside the heap copy, but head/start are the free list's
+    // anchors and live outside it, so a mismatch here means every later allocation is walking the wrong list.
+    if (gSystemHeap != nullptr) {
+        const uintptr_t lo = (uintptr_t)gSystemHeap;
+        const uintptr_t hi = lo + SYSTEM_HEAP_SIZE;
+        const uintptr_t head = (uintptr_t)gSystemArena.head;
+        const uintptr_t start = (uintptr_t)gSystemArena.start;
+        if (head != 0 && (head < lo || head >= hi)) {
+            SPDLOG_ERROR("[SaveState] gSystemArena.head {:#x} is outside gSystemHeap", head);
+            problems++;
+        }
+        if (start != 0 && (start < lo || start >= hi)) {
+            SPDLOG_ERROR("[SaveState] gSystemArena.start {:#x} is outside gSystemHeap", start);
+            problems++;
+        }
+    }
+
+    // Sub-camera handles. A stale id hands Play_ClearCamera a camera the restored scene never created, which
+    // is what took Barinade down before these were captured.
+    {
+        const std::pair<const char*, s16> cams[] = {
+            { "sCsCamera", sCsCamera },
+            { "sCutsceneCamera", sCutsceneCamera },
+            { "sRutoWarpSubCamId", sRutoWarpSubCamId },
+            { "sSubCamId", sSubCamId },
+        };
+        for (const auto& c : cams) {
+            if (c.second >= NUM_CAMS) {
+                SPDLOG_ERROR("[SaveState] {} = {} but there are only {} cameras", c.first, c.second, NUM_CAMS);
+                problems++;
+            }
+        }
+    }
+
+    // Quake handle into the restored request pool.
+    if (sQuakeIndex < 0 || sQuakeIndex > 4) {
+        SPDLOG_ERROR("[SaveState] sQuakeIndex {} outside the request pool", sQuakeIndex);
+        problems++;
+    }
+
+    // Actor lists. Each category's cached length must match what walking it actually finds; a mismatch means
+    // the restore and the list disagree about which actors exist.
+    for (int cat = 0; cat < ACTORCAT_MAX; cat++) {
+        Actor* a = gPlayState->actorCtx.actorLists[cat].head;
+        int walked = 0;
+        while (a != nullptr && walked <= 512) {
+            walked++;
+            a = a->next;
+        }
+        if (walked > 512) {
+            SPDLOG_ERROR("[SaveState] Actor category {} did not terminate within 512 entries", cat);
+            problems++;
+        } else if (walked != gPlayState->actorCtx.actorLists[cat].length) {
+            SPDLOG_ERROR("[SaveState] Actor category {} reports length {} but walking it finds {}", cat,
+                         gPlayState->actorCtx.actorLists[cat].length, walked);
+            problems++;
+        }
+    }
+
+    if (problems == 0) {
+        SPDLOG_TRACE("[SaveState] Post-restore validation clean");
+    } else {
+        SPDLOG_ERROR("[SaveState] Post-restore validation found {} problem(s) in slot {} -- a crash after this "
+                     "point is most likely a consequence, not a separate bug",
+                     problems, slot);
+    }
+}
+
 bool SaveState::Load(void) {
     if (gSystemHeap == nullptr || gAudioHeap == nullptr || gGameInfo == nullptr) {
         SPDLOG_ERROR("[SaveState] Load slot {} aborted: heaps/gameInfo not allocated (sys={} audio={} info={})", slot,
@@ -2301,5 +2461,6 @@ bool SaveState::Load(void) {
     LoadMiscCodeData();
     LoadAudioGlobals();
     LoadEngineGlobals();
+    ValidateRestoredState();
     return true;
 }

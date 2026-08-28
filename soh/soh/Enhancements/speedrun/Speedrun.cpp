@@ -95,7 +95,7 @@ static std::string GetBackupPath() {
 }
 
 static nlohmann::json GetOwnedBlocks() {
-    auto config = Ship::Context::GetRawInstance()->GetConfig()->GetNestedJson();
+    auto config = Ship::Context::GetInstance()->GetConfig()->GetNestedJson();
     nlohmann::json blocks = nlohmann::json::object();
 
     for (const char* block : sOwnedBlocks) {
@@ -110,14 +110,14 @@ static nlohmann::json GetOwnedBlocks() {
 }
 
 static void SetOwnedBlocks(const nlohmann::json& blocks) {
-    auto config = Ship::Context::GetRawInstance()->GetConfig();
+    auto config = Ship::Context::GetInstance()->GetConfig();
 
     for (auto& item : blocks.items()) {
         config->SetBlock(spdlog::fmt_lib::format("{}.{}", "CVars", item.key()), item.value());
     }
 
     // SetBlock writes the config out, so this picks the replaced blocks back up and drops anything they no longer hold.
-    Ship::Context::GetRawInstance()->GetConsoleVariables()->Load();
+    Ship::Context::GetInstance()->GetConsoleVariables()->Load();
     ShipInit::InitAll();
 }
 
@@ -154,7 +154,7 @@ static void LockMenu() {
         return;
     }
 
-    auto gui = Ship::Context::GetRawInstance()->GetWindow()->GetGui();
+    auto gui = Ship::Context::GetInstance()->GetWindow()->GetGui();
     if (auto menu = gui->GetMenu()) {
         menu->Hide();
     }
@@ -196,7 +196,7 @@ bool Speedrun_EnforceGuiLockdown(Ship::GuiWindow& menu) {
     if (menu.IsVisible()) {
         menu.Hide();
 
-        auto gui = Ship::Context::GetRawInstance()->GetWindow()->GetGui();
+        auto gui = Ship::Context::GetInstance()->GetWindow()->GetGui();
         bool anyVisible = false;
         for (auto& name : sRunToggleWindows) {
             auto window = gui->GetGuiWindow(name);
@@ -342,7 +342,7 @@ extern "C" void FileChoose_UpdateSpeedrunMenu(GameState* gameState) {
             }
         }
 
-        Audio_PlaySfxGeneral(NA_SE_SY_FSEL_CURSOR, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
+        Audio_PlaySoundGeneral(NA_SE_SY_FSEL_CURSOR, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
                              &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
     }
 
@@ -353,7 +353,7 @@ extern "C" void FileChoose_UpdateSpeedrunMenu(GameState* gameState) {
 
     // Name the file, which is where the preset gets applied and the settings get written onto it.
     if (CHECK_BTN_ALL(input->press.button, BTN_A) || CHECK_BTN_ALL(input->press.button, BTN_START)) {
-        Audio_PlaySfxGeneral(NA_SE_SY_FSEL_DECIDE_L, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
+        Audio_PlaySoundGeneral(NA_SE_SY_FSEL_DECIDE_L, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
                              &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
         sPresetName = sPresetChoices[fileChooseContext->speedrunIndex].first;
         sPresetKey = sPresetChoices[fileChooseContext->speedrunIndex].second;

@@ -11,6 +11,11 @@ typedef enum FileType {
 } FileType;
 
 namespace SohUtils {
+// Present upstream; added here so ported code can use it unchanged.
+template <typename T, typename Container> bool Contains(const T& value, const Container& container) {
+    return std::find(std::begin(container), std::end(container), value) != std::end(container);
+}
+
 const std::string& GetSceneName(int32_t scene);
 
 const std::string& GetItemName(int32_t item);
