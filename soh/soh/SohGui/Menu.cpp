@@ -1,5 +1,6 @@
 #include "Menu.h"
 #include "UIWidgets.hpp"
+#include "soh/Enhancements/speedrun/Speedrun.h"
 #include "soh/OTRGlobals.h"
 #include <ship/window/gui/GuiMenuBar.h>
 #include <ship/window/gui/GuiElement.h>
@@ -558,6 +559,10 @@ void Menu::MenuDrawItem(WidgetInfo& widget, uint32_t width, UIWidgets::Colors me
 }
 
 void Menu::Draw() {
+    // Runs before the other windows draw, so this also keeps them hidden during a speedrun.
+    if (Speedrun_EnforceGuiLockdown(*this)) {
+        return;
+    }
     if (!IsVisible()) {
         return;
     }
