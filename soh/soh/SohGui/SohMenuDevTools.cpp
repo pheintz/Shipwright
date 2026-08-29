@@ -2,6 +2,8 @@
 #include "SohGui.hpp"
 #include "soh/Enhancements/SaveAnywhere.h"
 #include "soh/Enhancements/SaveAnywhereMacro.h"
+#include "soh/util.h"   // SohUtils::GetSceneName -- spot rows name the scene instead of numbering it
+#include <algorithm>       // std::transform for the case-insensitive spot search
 
 extern "C" {
 extern PlayState* gPlayState;
@@ -269,11 +271,24 @@ void SohMenu::AddMenuDevTools() {
             static std::vector<SohSaveAnywhere::SlotInfo> slots;
             static std::vector<std::string> folders;
             static bool needsRefresh = true;
+            static char searchBuf[64] = "";
 
             auto toast = [](const char* msg) {
                 Ship::Context::GetInstance()->GetWindow()->GetGui()->GetGameOverlay()->TextDrawNotification(3.0f, true,
                                                                                                            "%s", msg);
             };
+            // Case-insensitive substring match against the spot's name, so the search box works the way a
+            // search box is expected to rather than being case-sensitive prefix matching.
+            auto matchesSearch = [&](const std::string& name) {
+                if (searchBuf[0] == 0) {
+                    return true;
+                }
+                std::string hay = name, needle = searchBuf;
+                std::transform(hay.begin(), hay.end(), hay.begin(), ::tolower);
+                std::transform(needle.begin(), needle.end(), needle.begin(), ::tolower);
+                return hay.find(needle) != std::string::npos;
+            };
+
             auto folderExists = [&](const std::string& f) {
                 for (const auto& known : folders) {
                     if (known == f) {
@@ -310,69 +325,105 @@ void SohMenu::AddMenuDevTools() {
 
             const bool inGame = (gPlayState != nullptr);
 
-            ImGui::TextWrapped("Persistable save points that reload the scene and warp you to a stored spot. "
-                               "Loading one enters Practice Mode and never writes your real save file.");
-            ImGui::Separator();
+            // One palette for the whole screen so weight reads consistently: accent marks the primary action,
+            // danger marks the one that destroys data, warn marks a state worth noticing.
+            const ImVec4 kAccent = ImVec4(0.20f, 0.50f, 0.46f, 1.00f);
+            const ImVec4 kAccentHi = ImVec4(0.26f, 0.62f, 0.57f, 1.00f);
+            const ImVec4 kDanger = ImVec4(0.52f, 0.19f, 0.17f, 1.00f);
+            const ImVec4 kDangerHi = ImVec4(0.68f, 0.25f, 0.22f, 1.00f);
+            const ImVec4 kWarn = ImVec4(1.00f, 0.70f, 0.20f, 1.00f);
+            const ImVec4 kMuted = ImVec4(0.60f, 0.64f, 0.68f, 1.00f);
+            const ImVec4 kBadge = ImVec4(0.45f, 0.62f, 0.78f, 1.00f);
 
+            // Practice mode is a live state, not a caption, so it gets a filled bar rather than a line of text.
             if (SohSaveAnywhere::IsPracticeMode()) {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.7f, 0.2f, 1.0f));
-                ImGui::TextWrapped("PRACTICE MODE ACTIVE - real saving is disabled. Load a real file to resume saving.");
-                ImGui::PopStyleColor();
-                ImGui::Separator();
-            }
-
-            // Save the current spot (into the folder chosen beside the name)
-            ImGui::SetNextItemWidth(220.0f);
-            ImGui::InputText("##SaveAnywhereName", nameBuf, sizeof(nameBuf));
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(160.0f);
-            folderCombo("##SaveAnywhereFolder", saveFolder);
-            ImGui::SameLine();
-            ImGui::BeginDisabled(!inGame || nameBuf[0] == '\0');
-            if (ImGui::Button("Save Current Spot")) {
-                if (SohSaveAnywhere::Save(nameBuf, saveFolder, noteBuf)) {
-                    nameBuf[0] = '\0';
-                    noteBuf[0] = '\0';
-                    needsRefresh = true;
-                } else {
-                    toast("failed to save spot");
-                }
-            }
-            ImGui::EndDisabled();
-            if (!inGame) {
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.26f, 0.19f, 0.04f, 0.90f));
+                ImGui::BeginChild("##SaPracticeBanner",
+                                  ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing() + 8.0f), false);
+                ImGui::Dummy(ImVec2(6.0f, 1.0f));
                 ImGui::SameLine();
-                ImGui::TextDisabled("(enter the game to save)");
+                ImGui::TextColored(kWarn, "Practice Mode active");
+                ImGui::SameLine();
+                ImGui::TextDisabled("- real saving is off. Load a real file to resume saving.");
+                ImGui::EndChild();
+                ImGui::PopStyleColor();
             }
 
-            // Optional instructions stored with the spot; shown on screen every time it's loaded.
-            ImGui::SetNextItemWidth(400.0f);
-            ImGui::InputTextMultiline("##SaveAnywhereNote", noteBuf, sizeof(noteBuf), ImVec2(400.0f, 46.0f));
-            ImGui::SameLine();
-            ImGui::TextDisabled("Note (optional)\nshown on screen when loaded");
+            // ---- Create ----------------------------------------------------------------------------------
+            // Collapsed by default: saving is occasional, browsing is constant, so the list gets the space.
+            if (ImGui::CollapsingHeader("New spot")) {
+                ImGui::Indent(8.0f);
 
-            // New folder, created inside whatever the folder picker above points at (so nesting needs no typing).
-            ImGui::SetNextItemWidth(220.0f);
-            ImGui::InputText("##SaveAnywhereNewFolder", newFolderBuf, sizeof(newFolderBuf));
-            ImGui::SameLine();
-            ImGui::BeginDisabled(newFolderBuf[0] == '\0');
-            if (ImGui::Button("New Folder")) {
-                std::string full =
-                    saveFolder.empty() ? std::string(newFolderBuf) : saveFolder + "/" + newFolderBuf;
-                if (SohSaveAnywhere::CreateFolder(full)) {
-                    newFolderBuf[0] = '\0';
-                    needsRefresh = true;
-                } else {
-                    toast("failed to create folder");
+                ImGui::TextDisabled("Name");
+                ImGui::SetNextItemWidth(240.0f);
+                ImGui::InputTextWithHint("##SaveAnywhereName", "e.g. jjb to KD WW", nameBuf, sizeof(nameBuf));
+                ImGui::SameLine();
+                ImGui::TextDisabled("Folder");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(180.0f);
+                folderCombo("##SaveAnywhereFolder", saveFolder);
+
+                ImGui::TextDisabled("Note (optional) - shown on screen every time this spot is loaded");
+                ImGui::InputTextMultiline("##SaveAnywhereNote", noteBuf, sizeof(noteBuf), ImVec2(-1.0f, 52.0f));
+
+                const bool canSave = inGame && nameBuf[0] != '\0';
+                ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kAccentHi);
+                ImGui::BeginDisabled(!canSave);
+                if (ImGui::Button("Save Current Spot", ImVec2(170.0f, 0.0f))) {
+                    if (SohSaveAnywhere::Save(nameBuf, saveFolder, noteBuf)) {
+                        nameBuf[0] = '\0';
+                        noteBuf[0] = '\0';
+                        needsRefresh = true;
+                        toast("spot saved");
+                    } else {
+                        toast("failed to save spot");
+                    }
+                }
+                ImGui::EndDisabled();
+                ImGui::PopStyleColor(2);
+                // Say why it is unavailable instead of leaving a dead button.
+                if (!canSave) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled(!inGame ? "Enter the game to save" : "Give the spot a name first");
+                }
+
+                ImGui::Dummy(ImVec2(0.0f, 4.0f));
+                ImGui::TextDisabled("New folder");
+                ImGui::SetNextItemWidth(240.0f);
+                ImGui::InputTextWithHint("##SaveAnywhereNewFolder", "created inside the folder above", newFolderBuf,
+                                         sizeof(newFolderBuf));
+                ImGui::SameLine();
+                ImGui::BeginDisabled(newFolderBuf[0] == '\0');
+                if (ImGui::Button("Create Folder")) {
+                    std::string full = saveFolder.empty() ? std::string(newFolderBuf) : saveFolder + "/" + newFolderBuf;
+                    if (SohSaveAnywhere::CreateFolder(full)) {
+                        newFolderBuf[0] = '\0';
+                        needsRefresh = true;
+                    } else {
+                        toast("failed to create folder");
+                    }
+                }
+                ImGui::EndDisabled();
+
+                ImGui::Unindent(8.0f);
+                ImGui::Dummy(ImVec2(0.0f, 2.0f));
+            }
+
+            // ---- Browse ----------------------------------------------------------------------------------
+            ImGui::Separator();
+            ImGui::SetNextItemWidth(240.0f);
+            ImGui::InputTextWithHint("##SaSearch", "Search spots...", searchBuf, sizeof(searchBuf));
+            if (searchBuf[0] != '\0') {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Clear")) {
+                    searchBuf[0] = '\0';
                 }
             }
-            ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::TextDisabled("(created inside the folder picked above)");
-
-            ImGui::Separator();
-            ImGui::Text("Saved spots (%d):", (int)slots.size());
+            ImGui::TextColored(kMuted, "%d spot%s", (int)slots.size(), slots.size() == 1 ? "" : "s");
             ImGui::SameLine();
-            if (ImGui::Button("Refresh")) {
+            if (ImGui::SmallButton("Refresh")) {
                 needsRefresh = true;
             }
 
@@ -441,14 +492,26 @@ void SohMenu::AddMenuDevTools() {
             };
 
             auto drawSlot = [&](const SohSaveAnywhere::SlotInfo& slot) {
-                std::string tag = SohSaveAnywhere::Macro_SlotHasMacro(slot.fileName) ? "   [macro]" : "";
-                if (!slot.note.empty()) {
-                    tag += "   [note]";
+                if (!matchesSearch(slot.name)) {
+                    return;
                 }
-                std::string label = slot.name + "   [scene " + std::to_string(slot.sceneNum) + "]" + tag;
+                const bool hasMacro = SohSaveAnywhere::Macro_SlotHasMacro(slot.fileName);
                 ImGui::PushID(slot.fileName.c_str());
-                if (ImGui::Selectable(label.c_str(), selectedFile == slot.fileName)) {
+                // The name alone is the click target; scene and badges are drawn after it so they read as
+                // metadata rather than part of the name. A raw scene number told you nothing, so it is the
+                // scene's actual name now.
+                if (ImGui::Selectable(slot.name.c_str(), selectedFile == slot.fileName)) {
                     selectedFile = slot.fileName;
+                }
+                ImGui::SameLine();
+                ImGui::TextColored(kMuted, "%s", SohUtils::GetSceneName(slot.sceneNum).c_str());
+                if (!slot.note.empty()) {
+                    ImGui::SameLine();
+                    ImGui::TextColored(kBadge, "note");
+                }
+                if (hasMacro) {
+                    ImGui::SameLine();
+                    ImGui::TextColored(kBadge, "macro");
                 }
                 if (ImGui::BeginDragDropSource()) {
                     selectedFile = slot.fileName;
@@ -508,7 +571,18 @@ void SohMenu::AddMenuDevTools() {
 
             ImGui::BeginChild("##SaveAnywhereList", ImVec2(0.0f, 260.0f), true);
             if (slots.empty() && folders.empty()) {
-                ImGui::TextDisabled("(no saved spots yet)");
+                ImGui::TextDisabled("No saved spots yet.");
+                ImGui::TextDisabled("Open \"New spot\" above, name it, and press Save Current Spot.");
+            } else if (searchBuf[0] != 0) {
+                int shown = 0;
+                for (const auto& sl : slots) {
+                    if (matchesSearch(sl.name)) {
+                        shown++;
+                    }
+                }
+                if (shown == 0) {
+                    ImGui::TextDisabled("No spot matches \"%s\".", searchBuf);
+                }
             }
             drawFolders(rootNode);
             if (rootNode.children.empty()) {
@@ -532,19 +606,47 @@ void SohMenu::AddMenuDevTools() {
                 ImGui::PopID();
             }
             ImGui::EndChild();
-            ImGui::TextDisabled("Double-click a spot to load it (in game); drag one onto a folder to move it, "
-                                "right-click a folder for options.");
+            ImGui::TextDisabled("Double-click to load - drag onto a folder to move - right-click a folder for options");
 
+            // ---- Selected spot -------------------------------------------------------------------------
+            // Everything below acts on one spot, so name it once here instead of repeating the filename in
+            // each button's tooltip. With nothing picked the section says so rather than showing dead buttons.
+            ImGui::Separator();
+            if (selectedFile.empty()) {
+                ImGui::TextDisabled("Select a spot above to load, edit or delete it.");
+            } else {
+                std::string selName = selectedFile, selFolder;
+                for (const auto& sl : slots) {
+                    if (sl.fileName == selectedFile) {
+                        selName = sl.name;
+                        selFolder = sl.folder;
+                        break;
+                    }
+                }
+                ImGui::TextColored(kAccentHi, "%s", selName.c_str());
+                if (!selFolder.empty()) {
+                    ImGui::SameLine();
+                    ImGui::TextColored(kMuted, "in %s", selFolder.c_str());
+                }
+            }
+
+            // Primary action carries the accent; everything else stays neutral so the eye lands on Load.
             ImGui::BeginDisabled(selectedFile.empty() || !inGame);
-            if (ImGui::Button("Load Selected")) {
+            ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kAccentHi);
+            if (ImGui::Button("Load", ImVec2(110.0f, 0.0f))) {
                 if (!SohSaveAnywhere::Load(selectedFile)) {
                     toast("failed to load spot");
                 }
             }
+            ImGui::PopStyleColor(2);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !inGame) {
+                ImGui::SetTooltip("Enter the game to load a spot.");
+            }
             ImGui::SameLine();
             // Re-capture in place, keeping the spot's name/folder/note -- the tweak-and-resave loop. Straight
             // through unless a macro is attached, since that macro's start state moves with the new capture.
-            if (ImGui::Button("Save Over Selected")) {
+            if (ImGui::Button("Re-capture", ImVec2(110.0f, 0.0f))) {
                 if (SohSaveAnywhere::Macro_SlotHasMacro(selectedFile)) {
                     ImGui::OpenPopup("Overwrite spot with a macro?");
                 } else if (SohSaveAnywhere::Overwrite(selectedFile)) {
@@ -556,7 +658,7 @@ void SohMenu::AddMenuDevTools() {
             }
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("Re-capture this spot where you're standing now.\n"
+                ImGui::SetTooltip("Save over this spot from where you're standing now.\n"
                                   "Keeps its name, folder and note.");
             }
             if (ImGui::BeginPopupModal("Overwrite spot with a macro?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -583,23 +685,7 @@ void SohMenu::AddMenuDevTools() {
             ImGui::SameLine();
             static bool alsoDeleteMacro = true;
             ImGui::BeginDisabled(selectedFile.empty());
-            if (ImGui::Button("Delete Selected")) {
-                alsoDeleteMacro = true;
-                ImGui::OpenPopup("Delete save spot?");
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Move to...")) {
-                moveTarget.clear();
-                for (const auto& s : slots) {
-                    if (s.fileName == selectedFile) {
-                        moveTarget = s.folder; // start on the folder it's already in
-                        break;
-                    }
-                }
-                ImGui::OpenPopup("Move spot");
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Rename...")) {
+            if (ImGui::Button("Rename...", ImVec2(110.0f, 0.0f))) {
                 renameBuf[0] = '\0';
                 for (const auto& s : slots) {
                     if (s.fileName == selectedFile) {
@@ -609,6 +695,29 @@ void SohMenu::AddMenuDevTools() {
                 }
                 ImGui::OpenPopup("Rename spot");
             }
+            ImGui::SameLine();
+            if (ImGui::Button("Move to...", ImVec2(110.0f, 0.0f))) {
+                moveTarget.clear();
+                for (const auto& s : slots) {
+                    if (s.fileName == selectedFile) {
+                        moveTarget = s.folder; // start on the folder it's already in
+                        break;
+                    }
+                }
+                ImGui::OpenPopup("Move spot");
+            }
+            // Destructive action sits last and is the only red control on the screen, so it cannot be hit by
+            // muscle memory aimed at the button that used to be in that position.
+            ImGui::SameLine();
+            ImGui::Dummy(ImVec2(16.0f, 0.0f));
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, kDanger);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kDangerHi);
+            if (ImGui::Button("Delete", ImVec2(110.0f, 0.0f))) {
+                alsoDeleteMacro = true;
+                ImGui::OpenPopup("Delete save spot?");
+            }
+            ImGui::PopStyleColor(2);
             ImGui::EndDisabled();
 
             // Note editor for the selected spot. Reloads whenever the selection changes so it always shows what
@@ -624,8 +733,9 @@ void SohMenu::AddMenuDevTools() {
                         }
                     }
                 }
-                ImGui::Separator();
-                ImGui::Text("Note for \"%s\":", selectedFile.c_str());
+                // The spot is already named in the header above, so this only needs to say what the field is.
+                ImGui::Dummy(ImVec2(0.0f, 2.0f));
+                ImGui::TextDisabled("Note - shown on screen each time this spot is loaded");
                 ImGui::InputTextMultiline("##EditNote", editNoteBuf, sizeof(editNoteBuf), ImVec2(-1.0f, 60.0f));
                 if (ImGui::Button("Save Note")) {
                     if (SohSaveAnywhere::SetNote(selectedFile, editNoteBuf)) {
@@ -655,8 +765,6 @@ void SohMenu::AddMenuDevTools() {
                     }
                     SohSaveAnywhere::PreviewNote(previewName, editNoteBuf);
                 }
-                ImGui::SameLine();
-                ImGui::TextDisabled("(shown on screen each time this spot is loaded)");
             } else {
                 editNoteFor.clear();
             }
@@ -856,28 +964,45 @@ void SohMenu::AddMenuDevTools() {
             }
 
             // --- Macro (record inputs from a slot, replay deterministically) ---
+            // Recording and playback both act on the selected spot, so this belongs to the selection rather
+            // than floating at the bottom of the screen. An active recording is a live state and gets a filled
+            // bar, the same treatment Practice Mode gets at the top.
             ImGui::Separator();
             const SohSaveAnywhere::MacroState mstate = SohSaveAnywhere::Macro_GetState();
             if (mstate == SohSaveAnywhere::MacroState::Recording) {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
-                ImGui::Text("RECORDING - close the menu and play; reopen to stop.");
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.30f, 0.08f, 0.08f, 0.90f));
+                ImGui::BeginChild("##SaRecBanner", ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing() + 8.0f), false);
+                ImGui::Dummy(ImVec2(6.0f, 1.0f));
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(1.0f, 0.42f, 0.42f, 1.0f), "Recording");
+                ImGui::SameLine();
+                ImGui::TextDisabled("- close the menu and play, then reopen to stop.");
+                ImGui::EndChild();
                 ImGui::PopStyleColor();
-                if (ImGui::Button("Stop & Save")) {
+                if (ImGui::Button("Stop & Save", ImVec2(130.0f, 0.0f))) {
                     SohSaveAnywhere::Macro_StopRecording();
                     needsRefresh = true;
                 }
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, kDanger);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kDangerHi);
+                if (ImGui::Button("Discard", ImVec2(110.0f, 0.0f))) {
+                    SohSaveAnywhere::Macro_AbortRecording();
+                }
+                ImGui::PopStyleColor(2);
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Throw this take away and keep whatever macro the spot already had.");
+                }
             } else if (mstate == SohSaveAnywhere::MacroState::Playing) {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1.0f));
-                ImGui::Text("PLAYING MACRO...");
-                ImGui::PopStyleColor();
-                if (ImGui::Button("Stop")) {
+                ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.45f, 1.0f), "Playing macro...");
+                ImGui::SameLine();
+                if (ImGui::Button("Stop", ImVec2(110.0f, 0.0f))) {
                     SohSaveAnywhere::Macro_Stop();
                 }
             } else {
-                ImGui::Text("Macro:");
-                ImGui::SameLine();
+                ImGui::TextDisabled("Macro");
                 ImGui::BeginDisabled(selectedFile.empty() || !inGame);
-                if (ImGui::Button("Record Macro")) {
+                if (ImGui::Button("Record", ImVec2(110.0f, 0.0f))) {
                     SohSaveAnywhere::Macro_StartRecording(selectedFile);
                 }
                 ImGui::EndDisabled();
@@ -886,13 +1011,20 @@ void SohMenu::AddMenuDevTools() {
                                       "inputs until stopped.\nOverwriting re-records keep any chain blocks.");
                 }
                 ImGui::SameLine();
-                const bool canPlay =
-                    !selectedFile.empty() && inGame && SohSaveAnywhere::Macro_SlotHasMacro(selectedFile);
+                const bool hasMacroForSel =
+                    !selectedFile.empty() && SohSaveAnywhere::Macro_SlotHasMacro(selectedFile);
+                const bool canPlay = hasMacroForSel && inGame;
                 ImGui::BeginDisabled(!canPlay);
-                if (ImGui::Button("Play Macro")) {
+                if (ImGui::Button("Play", ImVec2(110.0f, 0.0f))) {
                     SohSaveAnywhere::Macro_Play(selectedFile);
                 }
                 ImGui::EndDisabled();
+                // Say which of the two reasons it is unavailable rather than just greying out.
+                if (!hasMacroForSel) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled(selectedFile.empty() ? "Select a spot first"
+                                                             : "This spot has no macro recorded");
+                }
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                     ImGui::SetTooltip("Savewarps to the selected spot's start state, then replays the recording "
                                       "frame-for-frame.");
